@@ -5,10 +5,10 @@ C++20 and C17 SDK, ROM packer, and binary ROM patcher for Capcom CPS2 hardware.
 ## Layout
 
 - `docs/`: Architecture and tuning documentation, including the [68000 Performance Guide](docs/PERFORMANCE.md).
-- `sdk/`: Freestanding `m68k-elf` C++20 headers (`cps2.h`, `cps2_*.h`), raster IRQ and row-scroll helpers (`cps2_raster.h`), hardware raster-counter profiler (`cps2_prof.h`), ROM-patching hook framework (`cps2_patch.h`), 68000 memory/sprite/math helpers (`cps2_memops.h`, `cps2_sprite.h`, `cps2_math.h`), C17 shim (`cps2_c.h`), `crt0.s` startup code with optional crash screen (`cps2_crash.cpp`), 16-channel Z80 QSound driver (`sdk/z80/`), `cps2_add_homebrew()` and `cps2_add_patch()` CMake helpers, linker script, homebrew examples (`cpp_hello`, `c_hello`, `sprite_demo`, `big_sprite_demo`, `audio_demo`, `raster_demo`), and standalone patch example (`patch_hello`).
+- `sdk/`: Freestanding `m68k-elf` C++20 headers (`cps2.h`, `cps2_*.h`), raster IRQ and row-scroll helpers (`cps2_raster.h`), hardware raster-counter profiler (`cps2_prof.h`), ROM-patching hook framework (`cps2_patch.h`), 68000 memory/sprite/VRAM/math helpers (`cps2_memops.h`, `cps2_sprite.h`, `cps2_vram.h`, `cps2_math.h`), C17 shim (`cps2_c.h`), `crt0.s` startup code with optional crash screen (`cps2_crash.cpp`), 16-channel Z80 QSound driver (`sdk/z80/`), `cps2_add_homebrew()` and `cps2_add_patch()` CMake helpers, linker script, homebrew examples (`cpp_hello`, `c_hello`, `sprite_demo`, `big_sprite_demo`, `audio_demo`, `raster_demo`, `snake`), and standalone patch example (`patch_hello`).
 - `tools/`: Host CLI tools built on `cps2_tools_common`:
   - `cps2_packer`: Homebrew ROM builder. Converts PNGs into CPS2 4bpp planar graphics ROMs (`.13`-`.20`), packs WAV audio and `.mod`/`.seq.json` music into QSound ROMs (`.11`-`.12`) with the embedded Z80 QSound driver (`.01`), generates `assets.h`, encrypts 68000 code with `.key` files, exports `.sym` files, audits linked ELFs for 68000 performance pitfalls, and scaffolds new homebrew projects (`--init`).
-  - `cps2_patcher`: Commercial ROM patcher. Scans code/GFX caves, generates linker scripts and `cps2_patch_info.h`, injects C++ hooks, static `PATCH(...)` bytes, custom sprites, and MiSTer `.mra` patches into existing CPS2 `.zip` ROM sets (`--base-zip`), exports `.sym` symbol files, runs static ELF/hook performance audits, and scaffolds new patch projects (`--init`).
+  - `cps2_patcher`: Commercial ROM patcher. Scans code/GFX caves, generates linker scripts and `cps2_patch_info.h`, injects C++ hooks, static `PATCH(...)` bytes, custom sprites and scroll tiles, and MiSTer `.mra` patches into existing CPS2 `.zip` ROM sets (`--base-zip`), exports `.sym` symbol files, runs static ELF/hook performance audits, and scaffolds new patch projects (`--init`).
 
 ## Requirements
 
@@ -79,9 +79,10 @@ cmake --build sdk/build -j
 | `big_sprite_demo` | [`sdk/examples/big_sprite_demo`](sdk/examples/big_sprite_demo/main.cpp) | Multi-tile character sprites and multi-layer parallax scrolling |
 | `audio_demo` | [`sdk/examples/audio_demo`](sdk/examples/audio_demo/main.cpp) | QSound SFX, streaming WAV BGM, and `.seq.json` sequenced music |
 | `raster_demo` | [`sdk/examples/raster_demo`](sdk/examples/raster_demo/main.cpp) | Scanline raster IRQs (`SplitTable`), frame-top reset, and Scroll2 row-scroll |
+| `snake` | [`sdk/examples/snake`](sdk/examples/snake/main.cpp) | Complete Snake game with Scroll 1 UI/menus, streaming QSound BGM, and 93C46 NVRAM high-score persistence |
 | `patch_hello` | [`sdk/examples/patch_hello`](sdk/examples/patch_hello/main.cpp) | Minimal ROM patch using `CPS2_VBLANK_HOOK`, `BUILTIN_FONT`, and `ScopedObjWriter` |
 
-The six homebrew `.zip` ROMs are written under `sdk/build/examples/<name>/<name>.zip`.
+The seven homebrew `.zip` ROMs are written under `sdk/build/examples/<name>/<name>.zip`.
 
 `patch_hello` is a standalone CMake project because it patches a user-supplied base ROM archive:
 
@@ -141,7 +142,9 @@ cps2_add_homebrew(my_game
 )
 ```
 
-Optional arguments to `cps2_add_homebrew()`: `C17`, `NAME`, `OUT_ZIP`, `OUT_MRA` (defaults to `${TARGET}.mra`, pass `OFF` to skip), `MRA_NAME`, `MRA_SETNAME`, `MRA_META`, `ASSETS_HEADER`, `Z80`, `QSOUND`, `KEY_FILE`, `INCLUDE_DIRS`, `COMPILE_DEFINITIONS`, `COMPILE_OPTIONS`, `SPRITES`, `SPRITE_BLOCKS` (`SYM:PATH:W:H`), `TILES`, `TILEMAPS` (`SYM:PATH:TILESET[:PAL]`), `SFX`, `BGM` (`SYM:PATH[:LOOP_SECONDS]`), `SEQ` (`SYM:PATH` for ProTracker `.mod` or `.seq.json`).
+Optional arguments to `cps2_add_homebrew()`: `C17`, `NAME`, `OUT_ZIP`, `OUT_MRA` (defaults to `${TARGET}.mra`, pass `OFF` to skip), `OUT_SYM` (defaults to `${TARGET}.sym`, pass `OFF` to skip), `MRA_NAME`, `MRA_SETNAME`, `MRA_META`, `ASSETS_HEADER`, `Z80`, `QSOUND`, `KEY_FILE`, `INCLUDE_DIRS`, `COMPILE_DEFINITIONS`, `COMPILE_OPTIONS`, `SPRITES`, `SPRITE_BLOCKS` (`SYM:PATH:W:H`), `TILES`, `TILEMAPS` (`SYM:PATH:TILESET[:PAL]`), `SFX`, `BGM` (`SYM:PATH[:LOOP_SECONDS]`), `SEQ` (`SYM:PATH` for ProTracker `.mod` or `.seq.json`), `NO_PERF_AUDIT`, `PERF_REPORT`, `PERF_STRICT`, `PERF_MAX_RAM_PCT`.
+
+When including `sdk/` from a standalone or submodule project, you can also configure `CPS2_BUILD_EXAMPLES` (`OFF` to skip SDK examples), `CPS2_BUILD_Z80_DRIVER` (`OFF` if you supply your own Z80 driver or build a patch), `CPS2_WRITE_IDE_FILES` (defaults to `OFF` when consumed as a subproject so `.clangd` and `compile_flags.txt` are not written inside the SDK checkout), and `-DCPS2_PACKER=/path/to/cps2_packer` if tools were built outside `tools/build`.
 
 ### 3. Screen Coordinates and Assets
 
@@ -238,7 +241,7 @@ int main(void) {
 - **Exception / crash screen (`crt0.s`, `cps2_crash.cpp`)**: Bus, Address, Illegal, Divide-by-Zero, Privilege, Line-A, and Line-F traps render register and stack dumps to Scroll 1 and halt (weak `__cps2_on_exception`, disable with `-DCPS2_NO_CRASH_SCREEN`).
 - **Fixed-point math, trig, and PRNG (`cps2_math.h`)**: `cps2::fx16` (`Q8.8`), `cps2::fx32` (`Q16.16`), 256-entry ROM `sin`/`cos` and `atan2_u8` LUTs, `abs_val`/`clamp`/`lerp`/`approach`, hardware `mulu16`/`muls16`/`udivmod16`/`sdivmod16`, compile-time constant divider `div_const<D>`, power-of-2 `RingBuf<T, N>`, and xorshift32 `cps2::Rng`.
 - **Scanline IRQs, frame-top reset, and profiler (`cps2_raster.h`, `cps2_prof.h`)**: Level 4 (`$70`) CPS-B scanline counter helpers (`cps2::raster::set_scanline`, `SplitTable` with `set_frame_top()` VBlank reset), live scanline readback (`current_mame_scanline()` / `current_visible_scanline()`), `cps2::debug::ScopedRasterBar`, Scroll 2 per-line row-scroll (`cps2::rowscroll::enable`, `fill_sine_wave`), and the `cps2::prof::Tracker` hardware timer HUD (`cps2_prof.h`).
-- **OBJ, layer ordering, and palette double-buffering (`cps2_sprite.h`, `cps2_scroll.h`, `cps2_palette.h`)**: Build sprites off-screen in `ObjBuffer::Back` (`$708000`) and flip via `cps2::sprite::swap_banks()` (`$8040e0`), adjust OBJ offsets (`$400008`/`$40000a`), set layer order and priorities (`$400004` via 4-arg `set_layer_order(...)`, `LayerPriorities`, `set_layer_priorities()`, `pri_mask[0..3]`), flip palette banks (`commit_bank(0/1)`), and fade brightness (`set_screen_brightness`, `fade_toward`).
+- **OBJ, layer ordering, VRAM layout, and palette double-buffering (`cps2_sprite.h`, `cps2_scroll.h`, `cps2_vram.h`, `cps2_palette.h`)**: Build sprites off-screen in `ObjBuffer::Back` (`$708000`) and flip via `cps2::sprite::swap_banks()` (`$8040e0`), adjust OBJ offsets (`$400008`/`$40000a`), compose layer priorities and tilemap entries (`LayerMask`, `LayerId`, `TileFlip`, `cps2::vram::layer_ctrl_word()`, `tile_entry()`, hardware-banked `scroll1_addr()`/`scroll2_addr()`/`scroll3_addr()`, `LayerPriorities`, `set_layer_priorities()`, `pri_mask[0..3]`), flip palette banks (`commit_bank(0/1)`), and fade brightness (`set_screen_brightness`, `fade_toward`).
 - **Tiled maps, starfields, and 4P/board I/O (`cps2_scroll.h`, `cps2_input.h`)**: `cps2::CameraScroll` streaming tilemap blitter (`blit_column`/`blit_row`), `cps2::stars`, `cps2::Input4P` (`$804030`), and `cps2::board` coin counter/lockout latch helpers.
 - **Extended QSound audio and bytecode sequencer (`cps2_sound.h`)**: `play_sfx_async()` / `play_sfx_at_async()` alongside synchronous `play_sfx()` / `play_sfx_at()` (returning channel `1..15`), live `stop_channel`/`set_channel_volume`/`set_channel_pitch`, Z80 252 Hz multi-channel bytecode music sequencer (`play_seq()`, `stop_seq()`, `is_seq_playing()`), and Z80 telemetry (`is_bgm_playing()`, `is_paused()`, `is_fading()`).
 
@@ -306,7 +309,7 @@ cps2_add_patch(my_patch
 )
 ```
 
-Optional arguments to `cps2_add_patch()`: `BUILTIN_FONT` (packs the built-in 16x16 debug sprite font and defines `CPS2_BUILTIN_FONT_FIRST_TILE` in `cps2_patch_assets.h`), `OUT_MRA`, `OUT_SYM` (defaults to `${TARGET}.sym`, pass `OFF` to skip), `MRA_NAME`, `MRA_SETNAME`, `MRA_META`, `KEY_FILE`, `GAME`, `HOOK_STACK_SIZE`, `ASSETS_HEADER`, `SPRITES`, `ASSETS_DEPENDS`, `INCLUDE_DIRS`, `COMPILE_DEFINITIONS`, `COMPILE_OPTIONS`. Both `cps2_add_homebrew()` and `cps2_add_patch()` enable `-flto`, `-mlra`, `-ffunction-sections`, `-fdata-sections`, `-Wl,--gc-sections`, and `-fconserve-stack`; `cps2_add_patch()` also force-includes `cps2_patch_info.h` (plus `ASSETS_HEADER` when `SPRITES` or `BUILTIN_FONT` is passed) and `-Wl,-u,memcpy/memset/memmove`. See [`sdk/examples/patch_hello/CMakeLists.txt`](sdk/examples/patch_hello/CMakeLists.txt).
+Optional arguments to `cps2_add_patch()`: `BUILTIN_FONT` (packs the built-in 16x16 debug sprite font and defines `CPS2_BUILTIN_FONT_FIRST_TILE` in `cps2_patch_assets.h`), `OUT_MRA`, `OUT_SYM` (defaults to `${TARGET}.sym`, pass `OFF` to skip), `MRA_NAME`, `MRA_SETNAME`, `MRA_META`, `KEY_FILE`, `GAME`, `HOOK_STACK_SIZE`, `ASSETS_HEADER`, `SPRITES`, `TILES` (`PREFIX:PATH[:TILE_SIZE]`), `ASSETS_DEPENDS`, `INCLUDE_DIRS`, `COMPILE_DEFINITIONS`, `COMPILE_OPTIONS`, `NO_PERF_AUDIT`, `PERF_REPORT`, `PERF_STRICT`, `PERF_MAX_HOOK_BYTES`, `PERF_MAX_RAM_PCT`, `PERF_MIN_STACK`. Both `cps2_add_homebrew()` and `cps2_add_patch()` enable `-flto`, `-mlra`, `-fipa-pta`, `-fgcse-after-reload`, `-fgcse-sm`, `-fgcse-las`, `-ffunction-sections`, `-fdata-sections`, `-Wl,--gc-sections`, and `-fconserve-stack`; `cps2_add_patch()` also enables `-ffixed-a5` and `-Wa,--register-prefix-optional`, force-includes `cps2_patch_info.h` (plus `ASSETS_HEADER` when `SPRITES`, `TILES`, or `BUILTIN_FONT` is passed), and passes `-Wl,-u,memcpy/memset/memmove`. When consuming `sdk/` from a standalone or submodule patch project, set `CPS2_BUILD_Z80_DRIVER OFF`, rely on `CPS2_WRITE_IDE_FILES` defaulting to `OFF` for subprojects, and pass `-DCPS2_PATCHER=/path/to/cps2_patcher` if tools are built outside `tools/build`. See [`sdk/examples/patch_hello/CMakeLists.txt`](sdk/examples/patch_hello/CMakeLists.txt).
 
 ### 3. How Hook Trampolines Work
 
@@ -367,10 +370,13 @@ CPS2_VBLANK_HOOK(on_vblank_after, cps2::patch::AfterOrig) {
 }
 ```
 
-4. **`PATCH(addr, code[, count])` and `PATCH_DATA(addr, data[, count])`**: Static ROM patching with no C++ call or trampoline:
+4. **`PATCH(addr, code[, count])`, `PATCH_ASM(addr, asm_body[, max_bytes])`, and `PATCH_DATA(addr, data[, count])`**: Static ROM patching with no C++ call or trampoline:
 ```cpp
 // Encrypted 68000 opcode / immediate patch (.cps2_patches):
 PATCH(game::kWatchdogCheckAddr, cps2::m68k::nop(), 2); // overwrite 4 bytes with NOP; NOP
+
+// Raw 68000 assembly patch with optional max byte check (.cps2_patches):
+PATCH_ASM(game::kScoreHookSite, "moveq #0, d0\n rts", 4);
 
 // Unencrypted ROM data patch (.cps2_data_patches: strings, tables, palettes):
 PATCH_DATA(game::kMenuLabelAddr, cps2::patch::ascii("TOREMO"));
@@ -385,12 +391,14 @@ PATCH_DATA(game::kTableByteAddr, cps2::patch::bytes(0x12u));
 | `CPS2_HOOK_CTX(addr, fn [, flags])` | `void fn(HookRegs *regs)` | Saves all `d0-d7`/`a0-a6` into `HookRegs` (`regs->d[0..7]`, `regs->a[0..6]`, `d16`/`ds16`/`d8`/`ds8`/`set_d16`/`set_d8`, `ptr<T>(reg)`, `set_ptr(reg, p)`) so you can inspect or modify registers before resuming. |
 | `CPS2_VBLANK_HOOK(fn [, flags])` | `void fn()` | Hooks `CPS2_AUTO_VBLANK_ADDR` discovered by `cps2_patcher --out-info-header`. Disallows `PrivateStack` at compile time because VBlank already runs on `SSP`. |
 | `PATCH(addr, code[, count])` | (none) | Emits encrypted 68000 machine code or immediates (`cps2::m68k::nop()`, `rts()`, `rte()`, `illegal()`, `moveq()`, `bra_s()`, `bra_w()`, `jmp()`, `jsr()`, `trap()`, `word()`, `longword()`, `+`) into `.cps2_patches`. |
+| `PATCH_ASM(addr, asm_body[, max_bytes])` | (none) | Assembles raw 68000 mnemonics directly into `.cps2_patches` with optional max-byte assertion (`max_bytes`). Both `%a5` and bare `a5` work under `cps2_add_patch`. |
 | `PATCH_NOP_RANGE(start, end)` | (none) | Overwrites the 16-bit aligned range `[start, end)` in encrypted program ROM with `NOP`s (`0x4e71`). |
 | `CPS2_HOOK_REPLACE(addr, fn [, flags])` / `PATCH_REPLACE(addr, fn)` | `void fn()` | Replaces the stolen instructions without re-executing them (`HookFlags::SkipOrig`). |
 | `CPS2_HOOK_REPLACE_CTX(addr, fn [, flags])` / `PATCH_REPLACE_REGS(addr, fn)` | `void fn(HookRegs *regs)` | Replaces stolen instructions with full `HookRegs*` context (`regs->pc` redirect / `regs->return_from_callee()`, `PrivateStack`). |
 | `cps2::patch::call_rom(addr, io)` | (none) | Invokes a commercial 68000 ROM subroutine from C++ with full `HookRegs` register I/O (`D0-D7/A0-A6` and `SR`). |
 | `PATCH_DATA(addr, data[, count])` | (none) | Emits unencrypted ROM data (`cps2::patch::bytes(...)`, `ascii(...)`, `cstr(...)`, `m68k::word/longword`) into `.cps2_data_patches` (even or odd addresses). |
 | `cps2::read<T>` / `write<T>` / `read8/16/32` / `read_s8/s16/s32` / `write8/16/32` / `ram<T>` | (none) | Typed volatile RAM/MMIO accessors in `cps2_memops.h` (included by `cps2_patch.h` and `cps2.h`). |
+| `cps2::vram` (`cps2_vram.h`) | (none) | `LayerMask`, `LayerId`, `TileFlip`, `layer_ctrl_word`, `tile_entry`, and hardware-banked Scroll 1/2/3 nametable offset/address helpers (`scroll1_addr`, `scroll2_addr`, `scroll3_addr`), included by `cps2_patch.h` and `cps2.h`. |
 | `cps2::RamView` / `cps2::RomView` / `cps2::RamVar<T, Addr>` | (none) | Handle types (`r8/16/rs16/32`, `w8/16/32`, `set_bits*`/`clear_bits*`, `deref(offset)`, `read<T>`, `write<T>`, plus `==`, `|=`, `&=`, `^=` on `RamVar`) for live RAM structs and non-volatile immutable ROM tables (`RomView`) without manual `_padXX` arrays. |
 | `cps2::Input` / `cps2::EdgeLatch<T>` | (none) | Active-low hardware I/O (`0x804000`-`0x804020`) polling with edge detection (`poll()`, `pressed()`, `held()`, `held_all()`, `released()`, `pressed_mask()`), plus `EdgeLatch` for game RAM input bitmasks. |
 | `cps2::nvram` (`cps2_nvram.h`) | (none) | 93C46 EEPROM (64 x 16-bit words / 128 bytes) word/byte read/write/erase and checksummed POD record helpers (`load_record<T>` / `save_record<T>`), with optional `BusConfig` for sharing `0x804040` with a base game's VBlank handler. |
@@ -505,7 +513,7 @@ The toolchain splits 68000 performance profiling across build time, in-game runt
    g_prof.frame_end();
    g_prof.draw_scroll1(cps2::Scroll1, cps2::kScr1Left + 1, cps2::kScr1Top + 1, 0);
    ```
-   For commercial ROM patches, call `g_prof.init_readonly()` instead of `init_hw()` so game raster counters are left untouched, and draw the overlay with `g_prof.draw_obj(obj, x, y)` (using `BUILTIN_FONT` or a custom tile sheet). Build with `-DCPS2_PROF_ENABLE=0` to compile all `Tracker`, `ScopedZone`, and `CPS2_PROF_SCOPE` calls out cleanly with zero RAM cost.
+   For commercial ROM patches, call `g_prof.init_readonly()` instead of `init_hw()` so game raster counters are left untouched, and draw the overlay with `g_prof.draw_obj(obj, x, y)` (using `BUILTIN_FONT` or a custom tile sheet). You can also bracket an entire frame with `CPS2_PROF_FRAME(g_prof)` instead of manual `frame_begin()` / `frame_end()` calls. Build with `-DCPS2_PROF_ENABLE=0` to compile `Tracker`, `ScopedZone`, `ScopedFrame`, `CPS2_PROF_SCOPE`, and `CPS2_PROF_FRAME` out cleanly with zero RAM cost.
 3. **Emulator Profiling and Symbols**: `cps2_add_homebrew()` and `cps2_add_patch()` both emit `<TARGET>.sym` by default (pass `OUT_SYM OFF` to skip). Load that `.sym` file in a compatible emulator debugger or profiler (such as `mbdcps2`) to resolve function and variable names during dynamic cycle profiling.
 
 ## CLI Reference
@@ -557,7 +565,8 @@ The toolchain splits 68000 performance profiling across build time, in-game runt
 - `--game <SET_NAME>`: MAME set name override (such as `vsav`) if the `.zip` filename or entries do not match automatically.
 - `--scan-cave`: Prints the detected encrypted 68000 code cave range and exits without writing an output `.zip`.
 - `--scan-gfx`: Lists all unused contiguous 4bpp GFX caves (`>= 4` 16x16 tiles) and their starting tile indices, then exits.
-- `--sprite <PREFIX> <PNG> <TILE_SIZE>`: Packs custom sprite sheets into the largest unused GFX cave (aligning 16-tile-wide `16x16` sheets on 16-tile boundaries) and emits `<PREFIX>_FIRST_TILE` / `<PREFIX>_TILE_COUNT` / `<PREFIX>_PALETTE` in `--header`.
+- `--sprite <PREFIX> <PNG> <TILE_SIZE>`: Packs custom sprite sheets into the largest unused GFX cave (aligning 16-tile-wide `16x16` sheets on 16-tile boundaries) and emits `<PREFIX>_FIRST_TILE`, `<PREFIX>_TILE_COUNT`, `<PREFIX>_PALETTE`, and `<PREFIX>_SHEET` in `--header`.
+- `--png <PREFIX> <PNG> <TILE_SIZE>`: Packs custom scroll tilesets into the largest unused cave inside the hardware scroll GFX bank and emits `<PREFIX>_FIRST_TILE`, `<PREFIX>_TILE_COUNT`, `<PREFIX>_PALETTE`, and `<PREFIX>_SHEET` in `--header`.
 - `--builtin-font`: Packs a built-in 65-tile `16x16` sprite debug font (ASCII `' '..'_'` plus solid block) into the GFX cave and emits `CPS2_BUILTIN_FONT_FIRST_TILE`, `CPS2_BUILTIN_FONT_TILE_COUNT`, and `CPS2_BUILTIN_FONT_SOLID_TILE` in `--header` (`cps2::ObjWriter::draw_text` / `draw_uint` use it automatically).
 - `--init <DIR>` (alias `--init-patch <DIR>`): Generates a ready-to-build ROM patch project scaffold (`--base-zip <ZIP>`, `--name <MOD>`, `--sdk-dir <DIR>`).
 - `--perf-audit` / `--no-perf-audit` / `--perf-report` / `--perf-strict`: Static ELF and per-hook stack/cycle audit controls. Override warning thresholds with `--perf-max-hook-bytes <N>`, `--perf-max-ram-pct <PCT>`, or `--perf-min-stack <BYTES>` (`cps2_add_patch()` accepts `NO_PERF_AUDIT`, `PERF_REPORT`, `PERF_STRICT`, `PERF_MAX_HOOK_BYTES`, `PERF_MAX_RAM_PCT`, and `PERF_MIN_STACK`).
@@ -590,7 +599,7 @@ Whenever you pass `--sfx`, `--bgm`, or `--seq`, `cps2_packer` bakes the SDK's bu
 
 ## Host Tests
 
-Run the host tool unit test suite (encryption, 4bpp planar interleaving, multi-block sprite packing, Tiled CSV/JSON tilemaps, M68k instruction decoder, and hook trampoline injection):
+Run the host tool unit test suite (encryption, 4bpp planar interleaving, multi-block sprite packing, Tiled CSV/JSON tilemaps, M68k instruction decoder, hook trampoline injection, and static ELF performance auditing):
 
 ```bash
 ctest --test-dir tools/build --output-on-failure
@@ -598,8 +607,8 @@ ctest --test-dir tools/build --output-on-failure
 
 ## Contributing
 
-- Keep the C17 shim in sync: Whenever you add or modify public homebrew API types, constants, or functions (`cps2.h`, `cps2_hw.h`, `cps2_input.h`, `cps2_nvram.h`, `cps2_palette.h`, `cps2_prof.h`, `cps2_scroll.h`, `cps2_sprite.h`, `cps2_sound.h`), expose matching `extern "C"` wrappers in `sdk/include/cps2_c.h` and implement them in `sdk/src/cps2_c.cpp`.
-- Verify all targets: Before submitting changes, run `make -j` and `ctest --test-dir tools/build --output-on-failure` from the repository root and confirm that all six example `.zip` ROMs and host unit tests build and pass without compiler warnings.
+- Keep the C17 shim in sync: Whenever you add or modify public homebrew API types, constants, or functions (`cps2.h`, `cps2_hw.h`, `cps2_input.h`, `cps2_nvram.h`, `cps2_palette.h`, `cps2_prof.h`, `cps2_scroll.h`, `cps2_sprite.h`, `cps2_sound.h`, `cps2_vram.h`), expose matching `extern "C"` wrappers in `sdk/include/cps2_c.h` and implement them in `sdk/src/cps2_c.cpp`.
+- Verify all targets: Before submitting changes, run `make -j` and `ctest --test-dir tools/build --output-on-failure` from the repository root and confirm that all seven example `.zip` ROMs and host unit tests build and pass without compiler warnings.
 
 ## TODO
 
