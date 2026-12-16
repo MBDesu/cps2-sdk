@@ -12,6 +12,9 @@ namespace cps2 {
 
 namespace raster {
 
+inline constexpr uint16_t kFrameStartVdump = 259u;
+inline constexpr uint16_t kVisibleStartOffset = 19u;
+
 // Register a fast C callback invoked on 68000 Level 4 Autovector ($70) when a
 // CPS-B scanline counter reaches 0. Overrides cps2::on_raster() while non-null.
 inline void set_callback(void (*fn)()) {
@@ -19,13 +22,15 @@ inline void set_callback(void (*fn)()) {
 }
 
 // Arm CPS-B raster counter 0 ($800150) or 1 ($800152) for a visible scanline
-// [0..223]. When reload_now == false (recommended from VBlank), the counter
-// loads at MAME line 0 and fires cleanly at `visible_line`.
+// [0..223]. Hardware frame_start reloads counters at vdump == 259 (19 lines
+// before visible line 0 at vdump == 16), so when reload_now == false the
+// counter reloads at vdump 259 and fires cleanly at `visible_line`.
 inline void set_scanline(uint16_t visible_line, uint8_t counter = 0u,
                          bool reload_now = false) {
-  const uint16_t mame_line = static_cast<uint16_t>((visible_line + 16u) & 0x1ffu);
+  const uint16_t target_count =
+      static_cast<uint16_t>((visible_line + kVisibleStartOffset) & 0x1ffu);
   const uint16_t val =
-      static_cast<uint16_t>(mame_line | (reload_now ? 0x8000u : 0u));
+      static_cast<uint16_t>(target_count | (reload_now ? 0x8000u : 0u));
   if ((counter & 1u) != 0u) {
     cpsb().raster_cnt1 = val;
   } else {
@@ -59,16 +64,21 @@ inline void disable_all() {
   set_callback(nullptr);
 }
 
-// Set horizontal IRQ delay in pixels (CPS-B counter #2 counts 2-pixel units).
+// Set horizontal IRQ delay in pixels (9-bit CPS-B pixel counter #2,
+// 2 master 16MHz ticks per pixel).
 inline void set_hpos_delay(uint16_t pixels) {
-  cpsb().raster_hpos = static_cast<uint16_t>(pixels & 0x01feu);
+  cpsb().raster_hpos = static_cast<uint16_t>(pixels & 0x01ffu);
 }
 
-// Approximate current MAME scanline (0..261; visible active display is 16..239)
-// assuming CPS-B raster counter 1 holds its idle 0x01ff reload sentinel.
+// Current CPS2 vdump scanline (0..261; visible active display is 16..239)
+// assuming CPS-B raster counter 1 holds its idle 0x01ff reload sentinel
+// reloaded at frame_start (vdump == 259).
 inline uint16_t current_mame_scanline() {
-  return static_cast<uint16_t>((0x01ffu - (cpsb().raster_cnt1 & 0x01ffu)) &
-                               0x01ffu);
+  const uint16_t from_frame_start = static_cast<uint16_t>(
+      (0x01ffu - (cpsb().raster_cnt1 & 0x01ffu)) & 0x01ffu);
+  return (from_frame_start >= 3u)
+             ? static_cast<uint16_t>(from_frame_start - 3u)
+             : static_cast<uint16_t>(from_frame_start + kFrameStartVdump);
 }
 
 inline int16_t current_visible_scanline() {

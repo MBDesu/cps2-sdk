@@ -21,7 +21,7 @@ inline constexpr uint16_t kTotalScanlines = 262u;
 inline constexpr uint32_t kCyclesPerFrame = 268288u;
 inline constexpr uint16_t kTicks4PerLine = 256u;
 inline constexpr uint32_t kFrameTicks4 = 67072u;
-inline constexpr uint32_t kVBlankTicks4 = 240u * 256u;
+inline constexpr uint32_t kVBlankTicks4 = 243u * 256u; // vdump 240 from reload at vdump 259
 inline constexpr uint32_t kSafeBudgetTicks4 = 58000u;
 
 enum class DisplayUnit : uint8_t {
@@ -77,8 +77,8 @@ read_counter_raw(uint8_t counter = 1u) {
   return static_cast<uint16_t>(*counter_reg(counter) & 0x01ffu);
 }
 
-// Current scanline [0..261] from MAME line 0 given `cnt_reload` (0x01ff for
-// SDK `init_hw()`, or e.g. 0x0106 for games reloading 262 lines on VBlank).
+// Current scanline [0..261] elapsed since frame_start (vdump 259, with VBlank
+// at 243) given `cnt_reload` (0x01ff for SDK `init_hw()`, or e.g. 0x0106).
 [[gnu::always_inline]] inline uint16_t
 now_scanline(uint8_t counter = 1u, uint16_t cnt_reload = 0x01ffu) {
   return static_cast<uint16_t>((cnt_reload - read_counter_raw(counter)) &
