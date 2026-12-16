@@ -1,0 +1,7 @@
+CompileFlags:
+  Remove: [-m68000]
+  Add:
+    - --target=m68k-unknown-elf
+    - -ffreestanding
+    - -isystem/opt/homebrew/Cellar/m68k-elf-gcc/16.2.0/lib/gcc/m68k-elf/16.2.0/include
+    - -I/Users/mbd/workspace/c++/cps2-sdk/sdk/include

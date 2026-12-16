@@ -1,0 +1,4 @@
+--target=m68k-unknown-elf
+-std=c++20
+-ffreestanding
+-I/Users/mbd/workspace/c++/cps2-sdk/sdk/examples/patch_hello/include

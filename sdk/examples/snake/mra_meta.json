@@ -1,0 +1,18 @@
+{
+    "name": "Snake (CPS2-SDK homebrew)",
+    "setname": "snake",
+    "zip": "snake.zip",
+    "author": "MBD",
+    "webpage": "https://darkmrsoft.web.app",
+    "source": "https://github.com/MBDesu/mbdcps2",
+    "twitter": "@VMP_MBD",
+    "mraauthor": "MBD",
+    "year": "2026",
+    "manufacturer": "MBD",
+    "players": 1,
+    "joystick": "8-way",
+    "category": "Action",
+    "buttons_names": "Boost,Middle Punch,Heavy Punch,Light Kick,Middle Kick,Heavy Kick,Start,Coin",
+    "buttons_default": "Y,X,B,A,L,R,Select,Start,-",
+    "buttons_count": 6
+}
