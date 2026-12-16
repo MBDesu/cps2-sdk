@@ -442,9 +442,6 @@ nvram/
 imgui.ini
 controls.cfg
 
-# Local docs
-docs/
-
 # Misc
 .DS_Store
 *.sh
