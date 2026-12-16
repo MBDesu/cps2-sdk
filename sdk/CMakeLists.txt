@@ -7,6 +7,11 @@ endif()
 
 project(cps2_sdk LANGUAGES C CXX)
 
+# Bare-metal freestanding targets do not use C++20 modules; disable module
+# scanning so CMake 4.5+ / GCC 15+ does not synthesize `import std` targets
+# (scanning std.cc fails under -ffreestanding).
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(CPS2_ENCRYPT "Encrypt 68000 ROMs with CPS2 security key" ON)
@@ -239,6 +244,7 @@ function(cps2_add_patch TARGET)
         ${_extra_sources}
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/cps2_patch_builtins.cpp"
     )
+    set_target_properties(${TARGET} PROPERTIES CXX_SCAN_FOR_MODULES OFF)
     target_link_libraries(${TARGET} PRIVATE cps2_sdk_core)
     target_compile_options(${TARGET} PRIVATE
         ${_force_includes}
@@ -552,6 +558,7 @@ function(cps2_add_homebrew TARGET)
         SUFFIX ""
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         OUTPUT_NAME "${TARGET}.elf"
+        CXX_SCAN_FOR_MODULES OFF
     )
     if(HB_C17)
         set_target_properties(${TARGET}.elf PROPERTIES LINKER_LANGUAGE CXX)
