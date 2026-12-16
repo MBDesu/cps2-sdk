@@ -23,7 +23,8 @@
 ;                    0xc008 = Master vol (0..0x7f)
 ;                    0xc009 = Status (bit0=BGM active, bit1=paused, bit2=fading, bit3=SEQ active)
 ;                    0xc00a = Last allocated SFX channel (1..15)
-;   0xd000..0xd003 : QSound DSP write ports (0xd000=hi, 0xd001=lo, 0xd002=reg, 0xd003=z80 bank)
+;   0xd000..0xd003 : QSound DSP write ports (0xd000=hi, 0xd001=lo, 0xd002=reg,
+;                    0xd003=z80 bank [3:0] + DSP reset release bit 7 [1=run, 0=reset])
 ;   0xf000..0xf047 : Z80 private work RAM
 ;                    0xf000 = Next round-robin SFX channel (2..15)
 ;                    0xf001 = Paused flag (0 = running, 1 = paused)
@@ -341,6 +342,7 @@ seq_tick:
         RET     NZ
 
         LD      A, (0xF041)
+        or      0x80
         LD      (0xD003), A
         LD      HL, (0xF042)
 
@@ -404,6 +406,7 @@ seq_op_bank_jump:
         LD      A, (HL)
         INC     HL
         LD      (0xF041), A
+        or      0x80
         LD      (0xD003), A
         JR      seq_op_jump
 
@@ -573,6 +576,9 @@ init_rel_vol:
         LD      (HL), 0x7F
         INC     HL
         DJNZ    init_rel_vol
+
+        LD      A, 0x80
+        LD      (0xD003), A                     ; Release QSound DSP reset (bit 7 = 1), bank 0
 
         ; Initialize DL-1425 STATE_NORMAL2 wet & dry filter tables (dry = 0 delay)
         LD      DE, 0x0F73
@@ -942,6 +948,7 @@ pseq_vol_ok:
 
         LD      A, B
         LD      (0xF041), A
+        or      0x80
         LD      (0xD003), A
         EX      DE, HL
         LD      (0xF042), HL
