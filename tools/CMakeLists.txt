@@ -103,7 +103,7 @@ target_compile_options(cps2_tools_common PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
 )
 
-# --- Standalone homebrew ROM packer library & CLI ---
+# --- Standalone homebrew ROM packer library and CLI ---
 add_library(cps2_packer_lib STATIC
     src/packer/audio_packer.cpp
     src/packer/homebrew_mra.cpp
@@ -129,7 +129,7 @@ target_compile_options(cps2_packer PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>
 )
 
-# --- Standalone commercial ROM patcher library & CLI ---
+# --- Standalone commercial ROM patcher library and CLI ---
 add_library(cps2_patcher_lib STATIC
     src/patcher/cave_scanner.cpp
     src/patcher/mra_writer.cpp

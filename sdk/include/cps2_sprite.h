@@ -139,6 +139,83 @@ constexpr SpriteFlip &operator^=(SpriteFlip &a, SpriteFlip b) {
   return a = a ^ b;
 }
 
+inline constexpr uint8_t kInheritPalette = 0xffu;
+
+struct MetaSpritePiece {
+  int8_t ox = 0;
+  int8_t oy = 0;
+  uint32_t tile = 0u;
+  uint8_t w_blocks = 1u;
+  uint8_t h_blocks = 1u;
+  uint8_t palette = kInheritPalette;
+  SpriteFlip flip = SpriteFlip::None;
+};
+
+struct MetaSprite {
+  const MetaSpritePiece *pieces = nullptr;
+  uint8_t count = 0u;
+};
+
+struct AnimFrame {
+  const MetaSprite *sprite = nullptr;
+  uint8_t duration = 1u;
+};
+
+/// Variable-duration MetaSprite animation track.
+struct AnimTrack {
+  const AnimFrame *frames = nullptr;
+  uint16_t frame_count = 0u;
+  bool loop = true;
+  uint16_t index = 0u;
+  uint8_t timer = 0u;
+  bool finished = false;
+
+  void play(const AnimFrame *seq, uint16_t count, bool do_loop = true,
+            bool force_restart = false) {
+    if (!force_restart && frames == seq && frame_count == count &&
+        loop == do_loop) {
+      return;
+    }
+    frames = seq;
+    frame_count = count;
+    loop = do_loop;
+    reset();
+  }
+
+  void reset() {
+    index = 0u;
+    timer = 0u;
+    finished = (frames == nullptr || frame_count == 0u);
+  }
+
+  void tick() {
+    if (finished || frames == nullptr || frame_count == 0u) {
+      return;
+    }
+    const uint8_t dur = frames[index].duration;
+    if (dur == 0u) {
+      return;
+    }
+    if (++timer >= dur) {
+      timer = 0u;
+      if (index + 1u < frame_count) {
+        ++index;
+      } else if (loop) {
+        index = 0u;
+      } else {
+        finished = true;
+      }
+    }
+  }
+
+  const MetaSprite *current_sprite() const {
+    if (frames == nullptr || index >= frame_count) {
+      return nullptr;
+    }
+    return frames[index].sprite;
+  }
+};
+
 namespace sprite {
 
 [[gnu::always_inline]] inline constexpr uint16_t
@@ -284,7 +361,7 @@ find_tail(const volatile uint16_t *obj_base = obj_ram(),
 
   if (blocks8 != 0u) {
     uint16_t cnt = static_cast<uint16_t>(blocks8 - 1u);
-    uint32_t found_slot = 0xffffffffu;
+    uint32_t found = 0u;
     asm volatile(
         "1:\n\t"
         "tst.w  (%[p])\n\t"
@@ -314,15 +391,13 @@ find_tail(const volatile uint16_t *obj_base = obj_ram(),
         "4:\n\taddq.l #8, %[p]\n\t"
         "3:\n\taddq.l #8, %[p]\n\t"
         "2:\n\t"
-        "move.l %[p], %[slot]\n\t"
-        "sub.l  %[base], %[slot]\n\t"
-        "lsr.l  #3, %[slot]\n\t"
+        "moveq  #1, %[found]\n\t"
         "10:\n\t"
-        : [p] "+a"(p), [cnt] "+d"(cnt), [slot] "+d"(found_slot)
-        : [base] "r"(base_y)
+        : [p] "+a"(p), [cnt] "+d"(cnt), [found] "+d"(found)
+        :
         : "cc", "memory");
-    if (found_slot != 0xffffffffu) {
-      return static_cast<uint16_t>(found_slot);
+    if (found != 0u) {
+      return static_cast<uint16_t>(static_cast<uintptr_t>(p - base_y) >> 3);
     }
   }
 
@@ -477,6 +552,35 @@ inline void draw_sprite_to(Sink &out, const Sprite &spr) {
   }
 }
 
+template <typename Sink>
+inline void draw_meta_sprite_to(Sink &out, const MetaSprite &meta, int16_t x,
+                                int16_t y, uint8_t palette, uint8_t priority,
+                                SpriteFlip flip) {
+  if (meta.pieces == nullptr || meta.count == 0u) {
+    return;
+  }
+  const uint8_t base_pal = (palette == kInheritPalette) ? 0u : palette;
+  const bool hflip =
+      (static_cast<uint16_t>(flip) & static_cast<uint16_t>(SpriteFlip::X)) != 0;
+  const bool vflip =
+      (static_cast<uint16_t>(flip) & static_cast<uint16_t>(SpriteFlip::Y)) != 0;
+  for (uint8_t i = 0u; i < meta.count; ++i) {
+    const MetaSpritePiece &p = meta.pieces[i];
+    const uint8_t wb = (p.w_blocks > 0u) ? p.w_blocks : 1u;
+    const uint8_t hb = (p.h_blocks > 0u) ? p.h_blocks : 1u;
+    const int16_t px =
+        hflip ? static_cast<int16_t>(x - static_cast<int16_t>(p.ox) -
+                                     static_cast<int16_t>(wb) * 16)
+              : static_cast<int16_t>(x + static_cast<int16_t>(p.ox));
+    const int16_t py =
+        vflip ? static_cast<int16_t>(y - static_cast<int16_t>(p.oy) -
+                                     static_cast<int16_t>(hb) * 16)
+              : static_cast<int16_t>(y + static_cast<int16_t>(p.oy));
+    const uint8_t pal = (p.palette != kInheritPalette) ? p.palette : base_pal;
+    out.draw_ext(px, py, p.tile, pal, priority, wb, hb, p.flip ^ flip);
+  }
+}
+
 template <typename T> struct remove_ref {
   using type = T;
 };
@@ -547,7 +651,21 @@ public:
     }
   }
 
+  [[gnu::always_inline]] inline void
+  draw_ext(int16_t x, int16_t y, uint32_t tile, uint8_t palette,
+           uint8_t priority, uint8_t width_blocks, uint8_t height_blocks,
+           SpriteFlip flip = SpriteFlip::None) {
+    draw(x, y, tile, palette, priority, width_blocks, height_blocks, flip);
+  }
+
   void draw(const Sprite &spr) { sprite::detail::draw_sprite_to(*this, spr); }
+
+  void draw_meta(const MetaSprite &meta, int16_t x, int16_t y,
+                 uint8_t palette = kInheritPalette, uint8_t priority = 7u,
+                 SpriteFlip flip = SpriteFlip::None) {
+    sprite::detail::draw_meta_sprite_to(*this, meta, x, y, palette, priority,
+                                        flip);
+  }
 
   void draw_block(const SpriteBlockSheet &sheet, uint16_t frame, int16_t x,
                   int16_t y, uint8_t palette = 0u, uint8_t priority = 7u,
@@ -763,7 +881,21 @@ public:
     }
   }
 
+  [[gnu::always_inline]] inline void
+  draw_ext(int16_t x, int16_t y, uint32_t tile, uint8_t palette,
+           uint8_t priority, uint8_t width_blocks, uint8_t height_blocks,
+           SpriteFlip flip = SpriteFlip::None) {
+    draw(x, y, tile, palette, priority, width_blocks, height_blocks, flip);
+  }
+
   void draw(const Sprite &spr) { sprite::detail::draw_sprite_to(*this, spr); }
+
+  void draw_meta(const MetaSprite &meta, int16_t x, int16_t y,
+                 uint8_t palette = kInheritPalette, uint8_t priority = 7u,
+                 SpriteFlip flip = SpriteFlip::None) {
+    sprite::detail::draw_meta_sprite_to(*this, meta, x, y, palette, priority,
+                                        flip);
+  }
 
   void draw_block(const SpriteBlockSheet &sheet, uint16_t frame, int16_t x,
                   int16_t y, uint8_t palette = 0u, uint8_t priority = 7u,
@@ -1268,6 +1400,13 @@ public:
                   SpriteFlip flip = SpriteFlip::None, bool use_offset = false) {
     draw_ext(x, y, sheet.frame_tile(frame), palette, priority, sheet.block_w,
              sheet.block_h, flip, use_offset);
+  }
+
+  void draw_meta(const MetaSprite &meta, int16_t x, int16_t y,
+                 uint8_t palette = kInheritPalette, uint8_t priority = 7u,
+                 SpriteFlip flip = SpriteFlip::None) {
+    sprite::detail::draw_meta_sprite_to(*this, meta, x, y, palette, priority,
+                                        flip);
   }
 
   void draw_meta(int16_t x, int16_t y, uint32_t first_tile, uint8_t w_tiles,

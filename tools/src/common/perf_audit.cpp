@@ -275,6 +275,11 @@ PerfAuditReport auditElfPerformance(const LoadedPatchElf &elf,
       const uint32_t step = (inst.byteLen >= 2) ? inst.byteLen : 2u;
       const uint16_t op = readBE16(&seg->bytes[segOff]);
 
+      if (inst.hasOddWordAccess) {
+        report.oddWordAccesses.push_back(
+            {pc, inst.oddAccessAddr, op, fn.name});
+      }
+
       auto recordTarget = [&](uint32_t target) {
         if (auto smIt = softMathByAddr.find(target);
             smIt != softMathByAddr.end()) {
@@ -398,7 +403,7 @@ PerfAuditReport auditElfPerformance(const LoadedPatchElf &elf,
     callGraph[idx].assign(callees.begin(), callees.end());
   }
 
-  // Determine root functions for reachability & stack-depth estimation.
+  // Determine root functions for reachability and stack-depth estimation.
   std::vector<size_t> roots;
   for (size_t idx = 0; idx < report.functions.size(); ++idx) {
     const auto &fn = report.functions[idx];
@@ -432,7 +437,7 @@ PerfAuditReport auditElfPerformance(const LoadedPatchElf &elf,
     }
   }
 
-  // DFS max static stack depth with cycle guard & memoization
+  // DFS max static stack depth with cycle guard and memoization
   std::vector<uint32_t> memoStack(report.functions.size(), 0u);
   std::vector<uint8_t> dfsState(report.functions.size(), 0u); // 0=unvis,1=active,2=done
   auto computeStack = [&](auto &self, size_t u) -> uint32_t {
@@ -703,6 +708,17 @@ PerfAuditReport auditElfPerformance(const LoadedPatchElf &elf,
     }
   }
 
+  for (const auto &odd : report.oddWordAccesses) {
+    char buf[256];
+    std::snprintf(
+        buf, sizeof(buf),
+        "Guaranteed 68000 Address Error in '%s' at $%06X: opcode $%04X "
+        "accesses odd word/long address $%08X (likely GCC m68k combine bug on "
+        "u8->u16 bitmask).",
+        odd.funcName.c_str(), odd.pc, odd.opcode, odd.targetAddr);
+    report.errors.emplace_back(buf);
+  }
+
   std::sort(report.functions.begin(), report.functions.end(),
             [](const FuncAuditEntry &a, const FuncAuditEntry &b) {
               if (a.size != b.size) {
@@ -719,7 +735,8 @@ std::string formatPerfAuditReport(const PerfAuditReport &report,
   if (!opts.enabled) {
     return "";
   }
-  if (!opts.verboseReport && report.notes.empty() && report.warnings.empty()) {
+  if (!opts.verboseReport && report.notes.empty() && report.warnings.empty() &&
+      report.errors.empty()) {
     return "";
   }
 
@@ -729,6 +746,9 @@ std::string formatPerfAuditReport(const PerfAuditReport &report,
   }
   for (const auto &w : report.warnings) {
     out << "[perf warn] " << w << "\n";
+  }
+  for (const auto &e : report.errors) {
+    out << "[68000 error] " << e << "\n";
   }
 
   if (opts.verboseReport) {

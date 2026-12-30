@@ -4,15 +4,15 @@
 ; Z80 Memory Map on CPS2:
 ;   0x0000..0x0037 : Reset vector trampoline
 ;   0x0038..0x0050 : Mode 1 IRQ vector trampoline (252 Hz QSound timer)
-;   0x0400..0x07ff : Sample table (128 entries x 16 bytes, populated by cps2_packer)
+;   0x0a00..0x17ff : Driver and Sequencer code
+;   0x1800..0x18ff : Sequence Directory Table (64 entries x 4 bytes, populated by cps2_packer)
+;                    +0: romBank (0..15), +1: addrLo, +2: addrHi, +3: flags
+;   0x2000..0x3fff : Sample table (512 entries x 16 bytes, id = 1..511, populated by cps2_packer)
 ;                    +0..1: startAddr, +2..3: endAddr, +4..5: loopLen
 ;                    +6..7: pitch, +8..9: bank, +10: chunkCount
 ;                    +11..12: lastEndAddr, +13..14: lastTicks, +15: loopChunkIdx
-;   0x0800..0x09ff : Extended BGM loop table (128 x 4 bytes, populated by cps2_packer)
+;   0x4000..0x47ff : Extended BGM loop table (512 x 4 bytes, id = 1..511, populated by cps2_packer)
 ;                    +0..1: loopStartAddr, +2..3: loopFirstTicks
-;   0x0a00..0x17ff : Driver & Sequencer code
-;   0x1800..0x18ff : Sequence Directory Table (64 entries x 4 bytes, populated by cps2_packer)
-;                    +0: romBank (0..15), +1: addrLo, +2: addrHi, +3: flags
 ;   0x8000..0xbfff : Banked Z80 ROM window (controlled via 0xD003) -> Sequence bytecode
 ;   0xc000..0xcfff : 68000 Shared RAM (0x618000..0x619fff odd bytes)
 ;                    0xc000 = Command strobe
@@ -31,13 +31,14 @@
 ;                    0xf002 = Fade speed (0 = off, >0 = IRQ ticks per volume step)
 ;                    0xf003 = Fade tick countdown
 ;                    0xf004 = Last applied master volume (0x00..0x7f)
-;                    0xf005 = Active streaming BGM sample ID (0 = off)
+;                    0xf005 = Active streaming BGM flag (0 = off, 1 = on)
 ;                    0xf006 = Current streaming chunk index (0..chunkCount-1)
 ;                    0xf007 = Total streaming chunkCount
 ;                    0xf008..0xf009 = 16-bit IRQ tick countdown for current chunk
 ;                    0xf00a = Custom-loop start override pending on current wrap chunk
 ;                    0xf00b = Active PCM BGM channel (0 or 1)
 ;                    0xf00c = Next PCM BGM channel scratch during chunk switch
+;                    0xf00d..0xf00e = Active streaming BGM sample ID (1..511, 16-bit LE)
 ;                    0xf010..0xf02f = Channel active flags / base vol (16 x 2 bytes)
 ;                    0xf030..0xf03f = Per-channel relative volume (16 bytes, 0..0x7f)
 ;                    0xf040 = Sequencer active (0 = off, 1 = playing)
@@ -68,12 +69,12 @@ irq_handler:
         JP      irq_body
 
 ; ------------------------------------------------------------------------------
-; Driver Routines & Main Loop (0x0A00..0x17FF; Sequence Directory at 0x1800)
+; Driver Routines and Main Loop (0x0A00..0x17FF; Sequence Directory at 0x1800)
 ; ------------------------------------------------------------------------------
         org     0x0A00
 
 irq_body:
-        ; Skip streaming & sequencer ticks if paused (0xF001 != 0)
+        ; Skip streaming and sequencer ticks if paused (0xF001 != 0)
         LD      A, (0xF001)
         or      A
         JP      NZ, irq_fade_check
@@ -107,14 +108,12 @@ irq_no_seq:
         JR      NZ, bgm_store_chunk_zero_start
 
         ; Wrapped past final chunk: read loopChunkIdx (+15 in sample table)
-        LD      A, (0xF005)
-        LD      L, A
-        LD      H, 0
+        LD      HL, (0xF00D)
         add     HL, HL
         add     HL, HL
         add     HL, HL
         add     HL, HL
-        LD      DE, 0x040F
+        LD      DE, 0x200F
         add     HL, DE
         LD      B, (HL)                         ; B = loopChunkIdx (0..chunkCount-1)
         LD      A, 1
@@ -135,15 +134,13 @@ bgm_store_chunk:
         and     0x01
         LD      (0xF00C), A
 
-        ; Look up sample table entry: HL = 0x0400 + (bgm_id * 16)
-        LD      A, (0xF005)
-        LD      L, A
-        LD      H, 0
+        ; Look up sample table entry: HL = 0x2000 + (bgm_id * 16)
+        LD      HL, (0xF00D)
         add     HL, HL
         add     HL, HL
         add     HL, HL
         add     HL, HL
-        LD      DE, 0x0400
+        LD      DE, 0x2000
         add     HL, DE
 
         ; Read startBank (+8, +9) into DE and add chunkIndex (B)
@@ -225,13 +222,11 @@ bgm_check_loop_start:
         or      A
         JR      Z, bgm_retrigger
 
-        ; Look up 0x0800 + bgm_id * 4 -> loopStartAddr (+0..1), loopFirstTicks (+2..3)
-        LD      A, (0xF005)
-        LD      L, A
-        LD      H, 0
+        ; Look up 0x4000 + bgm_id * 4 -> loopStartAddr (+0..1), loopFirstTicks (+2..3)
+        LD      HL, (0xF00D)
         add     HL, HL
         add     HL, HL
-        LD      DE, 0x0800
+        LD      DE, 0x4000
         add     HL, DE
         INC     HL
         INC     HL                              ; HL = +2 (loopFirstTicks)
@@ -437,10 +432,12 @@ seq_op_note:
         and     0x7F
         LD      (HL), A
 
-        LD      A, (0xF047)                     ; sample_id
+        LD      A, (0xF047)                     ; sample_id (1..255)
         or      A
         JR      Z, seq_note_tie
 
+        LD      L, A
+        LD      H, 0
         POP     BC
         CALL    play_sample
         POP     DE
@@ -544,7 +541,7 @@ seq_op_pan:
         JP      seq_loop
 
 ; ------------------------------------------------------------------------------
-; Boot & Main Command Loop
+; Boot and Main Command Loop
 ; ------------------------------------------------------------------------------
 boot_init:
         LD      A, 2
@@ -553,10 +550,12 @@ boot_init:
         LD      (0xF001), A                     ; Paused = 0
         LD      (0xF002), A                     ; Fade = off
         LD      (0xF003), A
-        LD      (0xF005), A                     ; Streaming BGM ID = 0 (off)
+        LD      (0xF005), A                     ; Streaming BGM flag = 0 (off)
         LD      (0xF00A), A
         LD      (0xF00B), A                     ; Active BGM channel = 0
         LD      (0xF00C), A
+        LD      (0xF00D), A                     ; Streaming BGM ID = 0
+        LD      (0xF00E), A
         LD      (0xF040), A                     ; Sequencer off
         LD      (0xF041), A
         LD      (0xF046), A
@@ -580,7 +579,7 @@ init_rel_vol:
         LD      A, 0x80
         LD      (0xD003), A                     ; Release QSound DSP reset (bit 7 = 1), bank 0
 
-        ; Initialize DL-1425 STATE_NORMAL2 wet & dry filter tables (dry = 0 delay)
+        ; Initialize DL-1425 STATE_NORMAL2 wet and dry filter tables (dry = 0 delay)
         LD      DE, 0x0F73
         LD      A, 0xDA
         CALL    write_qsound_raw
@@ -655,12 +654,19 @@ check_cmd:
         LD      A, (0xC002)
         CP      0xFF
         JP      Z, handle_sys_cmd
+        CP      0x04
+        JP      NC, cmd_done                    ; Valid cmd_hi: 0x00..0x01=SFX, 0x02..0x03=BGM
+        LD      B, A
 
+        and     0x01                            ; Reject id == 0 (allow id == 256 -> hi bit 1, lo 0)
+        LD      C, A
         LD      A, (0xC003)
-        or      A
+        or      C
         JP      Z, cmd_done
-        CP      0x80
-        JR      NC, trigger_bgm
+
+        LD      A, B
+        and     0x02
+        JP      NZ, trigger_bgm
 
 trigger_sfx:
         ; Restore full master volume if a previous fade-out reduced (0xC008) to 0
@@ -709,7 +715,11 @@ sfx_store_rel:
 
         LD      A, (0xC004)
         LD      B, A
+        LD      A, (0xC002)
+        and     0x01
+        LD      H, A
         LD      A, (0xC003)
+        LD      L, A
         PUSH    BC
         CALL    play_sample
         POP     BC
@@ -753,20 +763,22 @@ bgm_no_seq:
 bgm_vol_ok:
         LD      C, 0
         LD      B, 0x10
+        LD      A, (0xC002)
+        and     0x01
+        LD      H, A
         LD      A, (0xC003)
-        and     0x7F
-        PUSH    AF
+        LD      L, A
+        PUSH    HL
         CALL    play_sample
-        POP     AF
+        POP     HL
 
         ; Check if lastTicks (+13..+14 in sample table) != 0 -> enable streaming
-        LD      L, A
-        LD      H, 0
+        PUSH    HL
         add     HL, HL
         add     HL, HL
         add     HL, HL
         add     HL, HL
-        LD      DE, 0x040A
+        LD      DE, 0x200A
         add     HL, DE
         LD      B, (HL)                         ; B = chunkCount (+10)
         INC     HL
@@ -775,12 +787,13 @@ bgm_vol_ok:
         LD      D, (HL)
         INC     HL
         LD      E, (HL)
+        POP     HL
         LD      A, D
         or      E
         JP      Z, cmd_done
 
-        LD      A, (0xC003)
-        and     0x7F
+        LD      (0xF00D), HL
+        LD      A, 1
         LD      (0xF005), A
         XOR     A
         LD      (0xF006), A
@@ -1029,16 +1042,14 @@ ssc_loop:
         RET
 
 ; ==============================================================================
-; play_sample: A = sample ID (1..127), B = pan (0..0x20), C = channel (0..15)
+; play_sample: HL = sample ID (1..511), B = pan (0..0x20), C = channel (0..15)
 ; ==============================================================================
 play_sample:
-        LD      L, A
-        LD      H, 0
         add     HL, HL
         add     HL, HL
         add     HL, HL
         add     HL, HL
-        LD      DE, 0x0400
+        LD      DE, 0x2000
         add     HL, DE
 
         PUSH    BC

@@ -17,6 +17,10 @@ void writePatchInfoHeader(const fs::path &outPath, const LoadedBaseSet &base,
                           const CodeCave &cave,
                           const std::optional<DiscoveredVBlank> &vblank);
 
+void writePatchInfoAsmHeader(const fs::path &outPath, const LoadedBaseSet &base,
+                             const CodeCave &cave,
+                             const std::optional<DiscoveredVBlank> &vblank);
+
 void writePatchLinkerScript(const fs::path &outPath, const CodeCave &cave,
                             uint32_t ramOrigin, uint32_t ramLength,
                             uint32_t hookStackSize, bool warnDefaultRam);

@@ -52,12 +52,34 @@ DecodedM68kInst inspectM68kInstruction(std::span<const uint8_t> rom,
 
   DecodedM68kInst res{};
 
+  auto checkAbsWordAccess = [&](uint8_t mode, uint8_t reg, uint8_t sizeBytes,
+                                uint32_t extOff) {
+    if (sizeBytes < 2 || mode != 7) {
+      return;
+    }
+    if (reg == 0 && addr + extOff + 2 <= rom.size()) {
+      const int16_t abs16 = static_cast<int16_t>(readBE16(&rom[addr + extOff]));
+      if ((abs16 & 1) != 0) {
+        res.hasOddWordAccess = true;
+        res.oddAccessAddr = static_cast<uint32_t>(static_cast<int32_t>(abs16));
+      }
+    } else if (reg == 1 && addr + extOff + 4 <= rom.size()) {
+      const uint32_t abs32 = readBE32(&rom[addr + extOff]);
+      if ((abs32 & 1u) != 0u) {
+        res.hasOddWordAccess = true;
+        res.oddAccessAddr = abs32;
+      }
+    }
+  };
+
   auto finishEa = [&](uint8_t sizeBytes,
                       int extraFixed = 0) -> DecodedM68kInst {
     const int ext =
         m68kEaExtensionBytes(eaMode, eaReg, sizeBytes, res.isPcRelative);
     if (ext < 0)
       return {};
+    checkAbsWordAccess(eaMode, eaReg, sizeBytes,
+                       static_cast<uint32_t>(2 + extraFixed));
     res.byteLen = static_cast<uint8_t>(2 + extraFixed + ext);
     return res;
   };
@@ -97,6 +119,9 @@ DecodedM68kInst inspectM68kInstruction(std::span<const uint8_t> rom,
         m68kEaExtensionBytes(opMode, dstReg, szBytes, res.isPcRelative);
     if (srcExt < 0 || dstExt < 0)
       return {};
+    checkAbsWordAccess(eaMode, eaReg, szBytes, 2u);
+    checkAbsWordAccess(opMode, dstReg, szBytes,
+                       static_cast<uint32_t>(2 + srcExt));
     res.byteLen = static_cast<uint8_t>(2 + srcExt + dstExt);
     return res;
   }
@@ -126,10 +151,10 @@ DecodedM68kInst inspectM68kInstruction(std::span<const uint8_t> rom,
       return res;
     }
     if ((op & 0xffc0) == 0x4e80)
-      return finishEa(0);
+      return finishEa(2);
     if ((op & 0xffc0) == 0x4ec0) {
       res.endsBlock = true;
-      return finishEa(0);
+      return finishEa(2);
     }
     if ((op & 0xfb80) == 0x4880 && eaMode >= 2)
       return finishEa(2, 2);
@@ -139,9 +164,12 @@ DecodedM68kInst inspectM68kInstruction(std::span<const uint8_t> rom,
       return finishEa(0);
     if ((op & 0xf1c0) == 0x4180)
       return finishEa(2);
+    if ((op & 0xffc0) == 0x4ac0)
+      return finishEa(1); // TAS.B
 
     const uint8_t szBits = (op >> 6) & 0x03;
-    const uint8_t szBytes = (szBits == 0) ? 1 : (szBits == 1) ? 2 : 4;
+    const uint8_t szBytes =
+        (szBits == 0) ? 1 : (szBits == 1 || szBits == 3) ? 2 : 4;
     return finishEa(szBytes);
   }
 

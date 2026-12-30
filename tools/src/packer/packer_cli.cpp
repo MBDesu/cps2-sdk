@@ -27,6 +27,8 @@ PackerOptions parsePackerArgs(int argc, char **argv) {
       opts.hasCustomName = true;
     } else if (arg == "--header" && i + 1 < argc) {
       opts.headerOut = argv[++i];
+    } else if (arg == "--asm-header" && i + 1 < argc) {
+      opts.asmHeaderOut = argv[++i];
     } else if (arg == "--encrypt") {
       opts.doEncrypt = true;
     } else if ((arg == "--png" || arg == "--sprite") && i + 3 < argc) {
@@ -129,7 +131,9 @@ int runPacker(const PackerOptions &opts, const fs::path &argv0) {
     return 0;
   }
 
-  const bool headerOnly = opts.progPath.empty() && !opts.headerOut.empty();
+  const bool headerOnly =
+      opts.progPath.empty() &&
+      (!opts.headerOut.empty() || !opts.asmHeaderOut.empty());
   if ((!headerOnly && (opts.progPath.empty() || opts.outDir.empty()))) {
     std::cerr
         << "Usage:\n"
@@ -137,7 +141,7 @@ int runPacker(const PackerOptions &opts, const fs::path &argv0) {
         << "    cps2_packer --prog <game.bin> --out-dir <dir> [--elf "
            "<game.elf>]\n"
         << "                [--name <hb>] [--header <assets.h>] "
-           "[--out-sym <hb.sym>]\n"
+           "[--asm-header <assets.inc>] [--out-sym <hb.sym>]\n"
         << "                [--perf-report] [--perf-strict] "
            "[--no-perf-audit] [--perf-max-ram-pct <N>]\n"
         << "                [--out-mra <out.mra>] [--mra-name <name>] "
@@ -197,11 +201,18 @@ int runPacker(const PackerOptions &opts, const fs::path &argv0) {
         !opts.qsoundPath.empty()) {
       audio = packQSoundAudio(opts.wavSpecs, opts.qsoundPath, opts.seqSpecs);
     }
-    if (opts.headerOut.has_parent_path()) {
-      fs::create_directories(opts.headerOut.parent_path());
+    if (!opts.headerOut.empty()) {
+      if (opts.headerOut.has_parent_path()) {
+        fs::create_directories(opts.headerOut.parent_path());
+      }
+      writeAssetsHeader(opts.headerOut, packedSheets, audio.headerEntries(),
+                        std::nullopt, packedTilemaps, audio.seqHeaderEntries());
     }
-    writeAssetsHeader(opts.headerOut, packedSheets, audio.headerEntries(),
-                      std::nullopt, packedTilemaps, audio.seqHeaderEntries());
+    if (!opts.asmHeaderOut.empty()) {
+      writeAssetsAsmHeader(opts.asmHeaderOut, packedSheets,
+                           audio.headerEntries(), std::nullopt, packedTilemaps,
+                           audio.seqHeaderEntries());
+    }
     return 0;
   }
 
@@ -228,6 +239,11 @@ int runPacker(const PackerOptions &opts, const fs::path &argv0) {
   if (!opts.headerOut.empty()) {
     writeAssetsHeader(opts.headerOut, packedSheets, audio.headerEntries(),
                       std::nullopt, packedTilemaps, audio.seqHeaderEntries());
+  }
+  if (!opts.asmHeaderOut.empty()) {
+    writeAssetsAsmHeader(opts.asmHeaderOut, packedSheets, audio.headerEntries(),
+                         std::nullopt, packedTilemaps,
+                         audio.seqHeaderEntries());
   }
 
   writeZ80AndQSoundRoms(audio, opts.z80Path, opts.outDir, opts.romName,
@@ -266,7 +282,8 @@ int runPacker(const PackerOptions &opts, const fs::path &argv0) {
       if (!formatted.empty()) {
         std::cerr << formatted;
       }
-      if (auditOpts.strict && audit.hasStrictFailure()) {
+      if (audit.hasFatalError() ||
+          (auditOpts.strict && audit.hasStrictFailure())) {
         return 1;
       }
     }

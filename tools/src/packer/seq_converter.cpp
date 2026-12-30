@@ -32,9 +32,9 @@ void appendWaitEvents(SeqProgram &prog, uint32_t ticks) {
 uint8_t packQSoundSample(PackedAudioSet &audioSet, const std::string &symbol,
                          const std::vector<uint8_t> &pcm,
                          uint32_t loopStart = 0, uint32_t loopLen = 0) {
-  if (audioSet.sounds.size() >= 63u) {
+  if (audioSet.sounds.size() >= 255u) {
     throw std::runtime_error(
-        "QSound sample slot limit (63) reached; cannot allocate sample for " +
+        "QSound sample slot limit (255) reached; cannot allocate sample for " +
         symbol);
   }
   auto &qsBytes = audioSet.qsoundBytes;
@@ -50,8 +50,8 @@ uint8_t packQSoundSample(PackedAudioSet &audioSet, const std::string &symbol,
     const size_t nextBankOffset = (qsBytes.size() + 0x10000u) & ~0xffffu;
     qsBytes.resize(nextBankOffset, 0x00u);
   }
-  if (qsBytes.size() + totalLen > 0x200000u) {
-    throw std::runtime_error("QSound sample ROM (2 MB) exceeded");
+  if (qsBytes.size() + totalLen > 0x800000u) {
+    throw std::runtime_error("QSound sample ROM (8 MB) exceeded");
   }
 
   PackedSound ps;

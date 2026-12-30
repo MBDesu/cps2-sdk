@@ -21,6 +21,7 @@ struct PackerOptions {
   fs::path outDir;
   fs::path outSymPath;
   fs::path headerOut;
+  fs::path asmHeaderOut;
   fs::path z80Path;
   fs::path qsoundPath;
   fs::path keyFilePath;

@@ -43,6 +43,7 @@ struct LoadedPatchElf {
   uint32_t hookStackBaseAddr = 0; // bottom of private stack slot in .bss
   uint32_t hookStackTopAddr = 0;  // top of stack slot in .bss
   uint32_t initOnceAddr = 0;      // _cps2_patch_init_once entry point
+  uint32_t initSentinelAddr = 0;  // _cps2_patch_init_sentinel in .bss
   uint32_t dataStartAddr = 0;     // start of .data in RAM (0 if none)
   uint32_t dataEndAddr = 0;       // end of .data in RAM (0 if none)
   uint32_t ramOriginAddr = 0;     // base address of PATCH_RAM / WRAM

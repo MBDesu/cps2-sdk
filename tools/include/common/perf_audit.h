@@ -40,9 +40,17 @@ struct FuncAuditEntry {
   bool isVBlankEntry = false;
 };
 
+struct OddWordAccessFinding {
+  uint32_t pc = 0;
+  uint32_t targetAddr = 0;
+  uint16_t opcode = 0;
+  std::string funcName;
+};
+
 struct PerfAuditReport {
   std::vector<SoftMathFinding> softMath;
   std::vector<FuncAuditEntry> functions;
+  std::vector<OddWordAccessFinding> oddWordAccesses;
   uint32_t totalCodeBytes = 0;
   uint32_t usedRamBytes = 0;
   uint32_t ramTotalBytes = 0;
@@ -53,8 +61,10 @@ struct PerfAuditReport {
   std::string deepestStackRoot;
   std::vector<std::string> notes;
   std::vector<std::string> warnings;
+  std::vector<std::string> errors;
 
-  bool hasStrictFailure() const { return !warnings.empty(); }
+  bool hasFatalError() const { return !errors.empty(); }
+  bool hasStrictFailure() const { return !warnings.empty() || !errors.empty(); }
 };
 
 PerfAuditReport auditElfPerformance(const LoadedPatchElf &elf,

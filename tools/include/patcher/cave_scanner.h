@@ -29,6 +29,11 @@ struct DiscoveredVBlank {
   bool isJsr = false;
 };
 
+bool isProgRangeBacked(const LoadedBaseSet &base, uint32_t start, uint32_t end);
+
+CodeCave validateCodeCave(const LoadedBaseSet &base, uint32_t origin,
+                          uint32_t length, uint32_t minSize = 0x400);
+
 CodeCave findTailCodeCave(const LoadedBaseSet &base, uint32_t minSize = 0x400,
                           uint32_t safetyMargin = 0x100);
 

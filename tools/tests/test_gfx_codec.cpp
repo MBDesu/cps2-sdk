@@ -1,8 +1,12 @@
+#include "common/assets_header.h"
 #include "common/gfx_codec.h"
 #include "common/tilemap_importer.h"
 #include "test_harness.h"
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <vector>
 
 void runGfxCodecTests() {
@@ -63,4 +67,40 @@ void runGfxCodecTests() {
   TEST_CHECK(jsonMap.tiles[1] == 200u &&
              jsonMap.attrs[1] == (5u | 0x0020u | 0x0040u)); // H+V flip
   TEST_CHECK(jsonMap.tiles[2] == 201u && jsonMap.attrs[2] == 5u);
+
+  // Check Motorola ASM assets header generation (--asm-header):
+  {
+    const auto tmpPath =
+        std::filesystem::temp_directory_path() / "cps2_test_assets.inc";
+    PackedSheet sh{};
+    sh.symbol = "HERO";
+    sh.firstTile = 42u;
+    sh.tileCount = 8u;
+    sh.blockW = 2u;
+    sh.blockH = 2u;
+    sh.frameCount = 2u;
+    sh.frameStride = 32u;
+    sh.palette[0] = 0xf000u;
+    sh.palette[1] = 0xffffu;
+    std::vector<SoundHeaderEntry> snds = {{"JUMP", 3u, false}, {"STAGE1", 1u, true}};
+    std::vector<SeqHeaderEntry> seqs = {{"THEME", 2u}};
+    writeAssetsAsmHeader(tmpPath, {sh}, snds, 1000u, {csvMap}, seqs);
+
+    std::ifstream in(tmpPath);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string text = ss.str();
+    std::filesystem::remove(tmpPath);
+
+    TEST_CHECK(text.find("CPS2_BUILTIN_FONT_FIRST_TILE    equ     1000") !=
+               std::string::npos);
+    TEST_CHECK(text.find("HERO_FIRST_TILE equ     42") != std::string::npos);
+    TEST_CHECK(text.find("HERO_FRAME_STRIDE equ   32") != std::string::npos);
+    TEST_CHECK(text.find("HERO_PALETTE_DATA macro") != std::string::npos);
+    TEST_CHECK(text.find("dc.w    $f000,$ffff,") != std::string::npos);
+    TEST_CHECK(text.find("MAP1_CELLS_DATA macro") != std::string::npos);
+    TEST_CHECK(text.find("JUMP_ID equ     $03") != std::string::npos);
+    TEST_CHECK(text.find("STAGE1_ID equ     $0201") != std::string::npos);
+    TEST_CHECK(text.find("THEME_SEQ_ID equ     2") != std::string::npos);
+  }
 }

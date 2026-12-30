@@ -15,7 +15,7 @@ namespace fs = std::filesystem;
 
 struct SoundHeaderEntry {
   std::string symbol;
-  uint8_t id = 0;
+  uint16_t id = 0;
   bool isBgm = false;
 };
 
@@ -26,6 +26,13 @@ struct SeqHeaderEntry {
 
 void writeAssetsHeader(
     const fs::path &headerPath, const std::vector<PackedSheet> &sheets,
+    const std::vector<SoundHeaderEntry> &sounds = {},
+    std::optional<uint32_t> builtinFontFirstTile = std::nullopt,
+    const std::vector<PackedTilemap> &tilemaps = {},
+    const std::vector<SeqHeaderEntry> &seqs = {});
+
+void writeAssetsAsmHeader(
+    const fs::path &asmHeaderPath, const std::vector<PackedSheet> &sheets,
     const std::vector<SoundHeaderEntry> &sounds = {},
     std::optional<uint32_t> builtinFontFirstTile = std::nullopt,
     const std::vector<PackedTilemap> &tilemaps = {},

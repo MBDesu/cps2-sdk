@@ -310,4 +310,44 @@ void runPerfAuditTests() {
     const auto repSkip = auditElfPerformance(elf, opts);
     TEST_CHECK(repSkip.notes.empty());
   }
+
+  // 9. Odd-address word/long absolute access is a fatal 68000 Address Error,
+  //    while byte ops, LEA, and even-address word ops are clean.
+  {
+    LoadedPatchElf elf = makeCleanPatchElf();
+    auto &bytes = elf.loadSegments[0].bytes;
+    bytes.clear();
+    // 0c0000: MOVE.B $00FF0607, D1  (1239 00FF 0607) -> legal
+    appendBe16(bytes, 0x1239u);
+    appendBe16(bytes, 0x00ffu);
+    appendBe16(bytes, 0x0607u);
+    // 0c0006: LEA    $00FF0607, A0  (41F9 00FF 0607) -> legal
+    appendBe16(bytes, 0x41f9u);
+    appendBe16(bytes, 0x00ffu);
+    appendBe16(bytes, 0x0607u);
+    // 0c000C: MOVE.W $00FF0608, D1  (3239 00FF 0608) -> legal (even)
+    appendBe16(bytes, 0x3239u);
+    appendBe16(bytes, 0x00ffu);
+    appendBe16(bytes, 0x0608u);
+    // 0c0012: MOVE.W $00FF0607, D1  (3239 00FF 0607) -> FATAL odd word load
+    appendBe16(bytes, 0x3239u);
+    appendBe16(bytes, 0x00ffu);
+    appendBe16(bytes, 0x0607u);
+    // 0c0018: RTS                   (4E75)
+    appendBe16(bytes, 0x4e75u);
+    elf.symbols[0].name = "odd_word_fn";
+    elf.symbols[0].size = static_cast<uint32_t>(bytes.size());
+
+    PerfAuditOptions opts;
+    opts.isPatch = false;
+    const auto rep = auditElfPerformance(elf, opts);
+    TEST_CHECK(rep.hasFatalError());
+    TEST_CHECK(rep.oddWordAccesses.size() == 1u);
+    TEST_CHECK(rep.oddWordAccesses[0].pc == 0x0c0012u);
+    TEST_CHECK(rep.oddWordAccesses[0].targetAddr == 0x00ff0607u);
+    TEST_CHECK(rep.oddWordAccesses[0].opcode == 0x3239u);
+    const std::string text = formatPerfAuditReport(rep, opts);
+    TEST_CHECK(text.find("[68000 error]") != std::string::npos);
+    TEST_CHECK(text.find("odd_word_fn") != std::string::npos);
+  }
 }

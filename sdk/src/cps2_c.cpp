@@ -87,6 +87,11 @@ void cps2_palette_fade_toward(uint8_t page, uint8_t slot, const uint16_t *src16,
   cps2::palette::fade_toward(static_cast<cps2::PalPage>(page), slot, src16,
                              target_color, step_0_to_15);
 }
+void cps2_palette_cycle_range(uint8_t page, uint8_t slot, uint8_t first_entry,
+                              uint8_t count, bool reverse) {
+  cps2::palette::cycle_range(static_cast<cps2::PalPage>(page), slot,
+                             first_entry, count, reverse);
+}
 void cps2_palette_commit(void) { cps2::palette::commit(); }
 
 void cps2_scroll_clear(uint8_t p, uint16_t tile, uint8_t pal) {
@@ -612,6 +617,16 @@ void cps2_rowscroll_fill_sine(uint8_t phase, int16_t amplitude,
                               uint8_t freq_step, uint16_t y0,
                               uint16_t y1_excl) {
   cps2::rowscroll::fill_sine_wave(phase, amplitude, freq_step, y0, y1_excl);
+}
+void cps2_rowscroll_fill_linear(int16_t dx_top, int16_t dx_bottom, uint16_t y0,
+                                uint16_t y1_excl) {
+  cps2::rowscroll::fill_linear(dx_top, dx_bottom, y0, y1_excl);
+}
+void cps2_rowscroll_fill_perspective(int16_t camera_x, int16_t top_scale_q8,
+                                     int16_t bottom_scale_q8, uint16_t y0,
+                                     uint16_t y1_excl) {
+  cps2::rowscroll::fill_perspective(camera_x, top_scale_q8, bottom_scale_q8,
+                                    y0, y1_excl);
 }
 uint16_t cps2_raster_current_scanline(void) {
   return cps2::raster::current_mame_scanline();

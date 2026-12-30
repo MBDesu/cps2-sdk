@@ -1,3 +1,4 @@
+add_subdirectory(asm_hello)
 add_subdirectory(cpp_hello)
 add_subdirectory(c_hello)
 add_subdirectory(sprite_demo)

@@ -22,6 +22,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(_cps2_is_top_level ON)
 endif()
 option(CPS2_WRITE_IDE_FILES "Generate .clangd and compile_flags.txt in source trees" ${_cps2_is_top_level})
+option(CPS2_WRITE_PROJECT_CLANGD "Generate .clangd in consuming project root for clangd IDE resolution" ON)
 
 find_program(CPS2_PACKER
     NAMES cps2_packer
@@ -35,6 +36,20 @@ find_program(CPS2_PATCHER
 set(CPS2_PACKER "${CPS2_PACKER}" CACHE FILEPATH "Path to cps2_packer")
 set(CPS2_PATCHER "${CPS2_PATCHER}" CACHE FILEPATH "Path to cps2_patcher")
 
+set(CPS2_ASM_INCLUDES
+    "${CMAKE_CURRENT_LIST_DIR}/include/cps2.inc"
+    "${CMAKE_CURRENT_LIST_DIR}/include/asm/cps2_hw.inc"
+    "${CMAKE_CURRENT_LIST_DIR}/include/asm/cps2_abi.inc"
+    "${CMAKE_CURRENT_LIST_DIR}/include/asm/cps2_mem.inc"
+    "${CMAKE_CURRENT_LIST_DIR}/include/asm/cps2_obj.inc"
+    "${CMAKE_CURRENT_LIST_DIR}/include/asm/cps2_vram.inc"
+    "${CMAKE_CURRENT_LIST_DIR}/include/asm/cps2_input.inc"
+    "${CMAKE_CURRENT_LIST_DIR}/include/asm/cps2_qsound.inc"
+    "${CMAKE_CURRENT_LIST_DIR}/include/asm/cps2_math.inc"
+    "${CMAKE_CURRENT_LIST_DIR}/include/asm/cps2_capcom.inc"
+    CACHE INTERNAL "SDK Motorola 68000 .inc files"
+)
+
 set(CPS2_CRT0 "${CMAKE_BINARY_DIR}/crt0.o"
     CACHE INTERNAL "Path to crt0.o")
 add_custom_command(
@@ -42,10 +57,60 @@ add_custom_command(
     COMMAND "${CMAKE_ASM_COMPILER}" -Felf -m68000
             -I"${CMAKE_CURRENT_LIST_DIR}/include" -quiet
             "${CMAKE_CURRENT_LIST_DIR}/src/crt0.s" -o "${CPS2_CRT0}"
-    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/crt0.s"
+    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/crt0.s" ${CPS2_ASM_INCLUDES}
     COMMENT "Assembling crt0.s"
 )
 add_custom_target(cps2_crt0 DEPENDS "${CPS2_CRT0}")
+
+set(CPS2_ASM_KERNELS "${CMAKE_BINARY_DIR}/cps2_asm_kernels.o"
+    CACHE INTERNAL "Path to cps2_asm_kernels.o")
+add_custom_command(
+    OUTPUT "${CPS2_ASM_KERNELS}"
+    COMMAND "${CMAKE_ASM_COMPILER}" -Felf -m68000
+            -I"${CMAKE_CURRENT_LIST_DIR}/include" -quiet
+            "${CMAKE_CURRENT_LIST_DIR}/src/asm/cps2_asm_kernels.s" -o "${CPS2_ASM_KERNELS}"
+    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/asm/cps2_asm_kernels.s" ${CPS2_ASM_INCLUDES}
+    COMMENT "Assembling cps2_asm_kernels.s"
+)
+add_custom_target(cps2_asm_kernels DEPENDS "${CPS2_ASM_KERNELS}")
+
+function(cps2_split_and_assemble_vasm TARGET OUT_C_SRCS OUT_ASM_OBJS)
+    cmake_parse_arguments(VASM "" "" "SOURCES;INCLUDE_DIRS;EXTRA_DEPS" ${ARGN})
+    set(_c_srcs)
+    set(_asm_objs)
+    set(_vasm_inc_flags "-I${CMAKE_CURRENT_FUNCTION_LIST_DIR}/include")
+    foreach(_inc IN LISTS VASM_INCLUDE_DIRS)
+        list(APPEND _vasm_inc_flags "-I${_inc}")
+    endforeach()
+
+    set(_asm_idx 0)
+    foreach(_src IN LISTS VASM_SOURCES)
+        if(_src MATCHES "\\.[sS]$" OR _src MATCHES "\\.[aA][sS][mM]$")
+            set(_src_abs "${_src}")
+            if(NOT IS_ABSOLUTE "${_src_abs}")
+                set(_src_abs "${CMAKE_CURRENT_SOURCE_DIR}/${_src}")
+            endif()
+            get_filename_component(_stem "${_src_abs}" NAME_WE)
+            set(_obj "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_asm_${_asm_idx}_${_stem}.o")
+            math(EXPR _asm_idx "${_asm_idx} + 1")
+            add_custom_command(
+                OUTPUT "${_obj}"
+                COMMAND "${CMAKE_ASM_COMPILER}" -Felf -m68000
+                        ${_vasm_inc_flags} -quiet
+                        "${_src_abs}" -o "${_obj}"
+                DEPENDS "${_src_abs}" ${CPS2_ASM_INCLUDES} ${VASM_EXTRA_DEPS}
+                COMMENT "Assembling ${_src} for ${TARGET}"
+                VERBATIM
+            )
+            list(APPEND _asm_objs "${_obj}")
+        else()
+            list(APPEND _c_srcs "${_src}")
+        endif()
+    endforeach()
+
+    set(${OUT_C_SRCS} "${_c_srcs}" PARENT_SCOPE)
+    set(${OUT_ASM_OBJS} "${_asm_objs}" PARENT_SCOPE)
+endfunction()
 
 add_library(cps2_sdk_core INTERFACE)
 target_include_directories(cps2_sdk_core INTERFACE
@@ -72,7 +137,7 @@ add_library(cps2_sdk INTERFACE)
 target_link_libraries(cps2_sdk INTERFACE cps2_sdk_core cps2_sdk_runtime)
 target_link_options(cps2_sdk INTERFACE
     -m68000 -T "${CMAKE_CURRENT_LIST_DIR}/ld/cps2.ld" -nostdlib
-    -Wl,--build-id=none -Wl,--gc-sections
+    -Wl,--build-id=none -Wl,--gc-sections -Wl,--no-warn-rwx-segments
 )
 
 # Optional vanilla C11/C17 compatibility wrapper library
@@ -85,7 +150,7 @@ function(cps2_add_patch TARGET)
     cmake_parse_arguments(
         PATCH
         "BUILTIN_FONT;NO_PERF_AUDIT;PERF_REPORT;PERF_STRICT"
-        "BASE_ZIP;OUT_ZIP;OUT_MRA;OUT_SYM;MRA_NAME;MRA_SETNAME;MRA_META;KEY_FILE;GAME;RAM_ORIGIN;RAM_LENGTH;HOOK_STACK_SIZE;ASSETS_HEADER;PERF_MAX_HOOK_BYTES;PERF_MAX_RAM_PCT;PERF_MIN_STACK"
+        "BASE_ZIP;PARENT_ZIP;OUT_ZIP;OUT_MRA;OUT_SYM;MRA_NAME;MRA_SETNAME;MRA_META;KEY_FILE;GAME;CAVE_ORIGIN;CAVE_LENGTH;RAM_ORIGIN;RAM_LENGTH;HOOK_STACK_SIZE;ASSETS_HEADER;ASSETS_INC;PERF_MAX_HOOK_BYTES;PERF_MAX_RAM_PCT;PERF_MIN_STACK"
         "SOURCES;INCLUDE_DIRS;COMPILE_DEFINITIONS;COMPILE_OPTIONS;SPRITES;TILES;ASSETS_DEPENDS"
         ${ARGN}
     )
@@ -102,6 +167,10 @@ function(cps2_add_patch TARGET)
     if(NOT EXISTS "${PATCH_BASE_ZIP}")
         message(FATAL_ERROR
             "cps2_add_patch(${TARGET}): BASE_ZIP not found: ${PATCH_BASE_ZIP}")
+    endif()
+    if(PATCH_PARENT_ZIP AND NOT EXISTS "${PATCH_PARENT_ZIP}")
+        message(FATAL_ERROR
+            "cps2_add_patch(${TARGET}): PARENT_ZIP not found: ${PATCH_PARENT_ZIP}")
     endif()
     if(NOT PATCH_RAM_ORIGIN)
         message(WARNING
@@ -129,6 +198,7 @@ function(cps2_add_patch TARGET)
     file(MAKE_DIRECTORY "${_gen_dir}")
     set(_gen_ld "${_gen_dir}/cps2_patch.ld")
     set(_gen_info_h "${_gen_dir}/cps2_patch_info.h")
+    set(_gen_info_inc "${_gen_dir}/cps2_patch_info.inc")
 
     set(_configure_deps "${PATCH_BASE_ZIP}")
     set(_scan_args
@@ -136,11 +206,16 @@ function(cps2_add_patch TARGET)
         --scan-cave
         --out-ld "${_gen_ld}"
         --out-info-header "${_gen_info_h}"
+        --out-info-asm "${_gen_info_inc}"
         --ram-origin "${PATCH_RAM_ORIGIN}"
         --ram-length "${PATCH_RAM_LENGTH}"
     )
     if(PATCH_HOOK_STACK_SIZE)
         list(APPEND _scan_args --hook-stack-size "${PATCH_HOOK_STACK_SIZE}")
+    endif()
+    if(PATCH_PARENT_ZIP)
+        list(APPEND _scan_args --parent-zip "${PATCH_PARENT_ZIP}")
+        list(APPEND _configure_deps "${PATCH_PARENT_ZIP}")
     endif()
     if(PATCH_KEY_FILE)
         list(APPEND _scan_args --key-file "${PATCH_KEY_FILE}")
@@ -148,6 +223,12 @@ function(cps2_add_patch TARGET)
     endif()
     if(PATCH_GAME)
         list(APPEND _scan_args --game "${PATCH_GAME}")
+    endif()
+    if(PATCH_CAVE_ORIGIN)
+        list(APPEND _scan_args --cave-origin "${PATCH_CAVE_ORIGIN}")
+    endif()
+    if(PATCH_CAVE_LENGTH)
+        list(APPEND _scan_args --cave-length "${PATCH_CAVE_LENGTH}")
     endif()
 
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_configure_deps})
@@ -203,22 +284,31 @@ function(cps2_add_patch TARGET)
 
     set(_extra_sources)
     set(_extra_inc_dirs "${_gen_dir}")
+    set(_asm_extra_deps "${_gen_info_inc}")
     set(_force_includes "SHELL:-include \"${_gen_info_h}\"")
     if(PATCH_SPRITES OR PATCH_TILES OR PATCH_BUILTIN_FONT)
         if(NOT PATCH_ASSETS_HEADER)
             set(PATCH_ASSETS_HEADER "${_gen_dir}/cps2_patch_assets.h")
         endif()
+        if(NOT PATCH_ASSETS_INC)
+            set(PATCH_ASSETS_INC "${_gen_dir}/cps2_patch_assets.inc")
+        endif()
         get_filename_component(_assets_dir "${PATCH_ASSETS_HEADER}" DIRECTORY)
-        list(APPEND _extra_inc_dirs "${_assets_dir}")
+        get_filename_component(_assets_inc_dir "${PATCH_ASSETS_INC}" DIRECTORY)
+        list(APPEND _extra_inc_dirs "${_assets_dir}" "${_assets_inc_dir}")
 
         set(_hdr_args
             --base-zip "${PATCH_BASE_ZIP}"
             --scan-cave
             --header "${PATCH_ASSETS_HEADER}"
+            --asm-header "${PATCH_ASSETS_INC}"
             ${_sprite_args}
         )
         if(PATCH_BUILTIN_FONT)
             list(APPEND _hdr_args --builtin-font)
+        endif()
+        if(PATCH_PARENT_ZIP)
+            list(APPEND _hdr_args --parent-zip "${PATCH_PARENT_ZIP}")
         endif()
         if(PATCH_KEY_FILE)
             list(APPEND _hdr_args --key-file "${PATCH_KEY_FILE}")
@@ -226,24 +316,44 @@ function(cps2_add_patch TARGET)
         if(PATCH_GAME)
             list(APPEND _hdr_args --game "${PATCH_GAME}")
         endif()
+        if(PATCH_CAVE_ORIGIN)
+            list(APPEND _hdr_args --cave-origin "${PATCH_CAVE_ORIGIN}")
+        endif()
+        if(PATCH_CAVE_LENGTH)
+            list(APPEND _hdr_args --cave-length "${PATCH_CAVE_LENGTH}")
+        endif()
 
+        set(_hdr_deps ${_sprite_deps} ${PATCH_ASSETS_DEPENDS} "${PATCH_BASE_ZIP}")
+        if(PATCH_PARENT_ZIP)
+            list(APPEND _hdr_deps "${PATCH_PARENT_ZIP}")
+        endif()
         add_custom_command(
-            OUTPUT "${PATCH_ASSETS_HEADER}"
+            OUTPUT "${PATCH_ASSETS_HEADER}" "${PATCH_ASSETS_INC}"
             COMMAND "${CPS2_PATCHER}" ${_hdr_args}
-            DEPENDS ${_sprite_deps} ${PATCH_ASSETS_DEPENDS} "${PATCH_BASE_ZIP}"
-            COMMENT "Generating ${TARGET} sprite asset header ${PATCH_ASSETS_HEADER}"
+            DEPENDS ${_hdr_deps}
+            COMMENT "Generating ${TARGET} sprite asset headers"
             VERBATIM
         )
         list(APPEND _extra_sources "${PATCH_ASSETS_HEADER}")
+        list(APPEND _asm_extra_deps "${PATCH_ASSETS_INC}")
         list(APPEND _force_includes "SHELL:-include \"${PATCH_ASSETS_HEADER}\"")
     endif()
 
+    cps2_split_and_assemble_vasm(${TARGET} _patch_c_srcs _patch_asm_objs
+        SOURCES ${PATCH_SOURCES}
+        INCLUDE_DIRS ${_extra_inc_dirs} ${PATCH_INCLUDE_DIRS}
+        EXTRA_DEPS ${_asm_extra_deps}
+    )
+
     add_executable(
         ${TARGET}
-        ${PATCH_SOURCES}
+        ${_patch_c_srcs}
+        ${_patch_asm_objs}
         ${_extra_sources}
+        "${CPS2_ASM_KERNELS}"
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/cps2_patch_builtins.cpp"
     )
+    add_dependencies(${TARGET} cps2_asm_kernels)
     set_target_properties(${TARGET} PROPERTIES CXX_SCAN_FOR_MODULES OFF)
     target_link_libraries(${TARGET} PRIVATE cps2_sdk_core)
     target_compile_options(${TARGET} PRIVATE
@@ -315,11 +425,20 @@ function(cps2_add_patch TARGET)
     if(PATCH_BUILTIN_FONT)
         list(APPEND _patch_args --builtin-font)
     endif()
+    if(PATCH_PARENT_ZIP)
+        list(APPEND _patch_args --parent-zip "${PATCH_PARENT_ZIP}")
+    endif()
     if(PATCH_KEY_FILE)
         list(APPEND _patch_args --key-file "${PATCH_KEY_FILE}")
     endif()
     if(PATCH_GAME)
         list(APPEND _patch_args --game "${PATCH_GAME}")
+    endif()
+    if(PATCH_CAVE_ORIGIN)
+        list(APPEND _patch_args --cave-origin "${PATCH_CAVE_ORIGIN}")
+    endif()
+    if(PATCH_CAVE_LENGTH)
+        list(APPEND _patch_args --cave-length "${PATCH_CAVE_LENGTH}")
     endif()
     if(PATCH_NO_PERF_AUDIT)
         list(APPEND _patch_args --no-perf-audit)
@@ -346,13 +465,79 @@ function(cps2_add_patch TARGET)
         COMMENT "Injecting ${TARGET} hooks, assets, and code"
         VERBATIM
     )
+
+    if(CPS2_WRITE_PROJECT_CLANGD)
+        execute_process(
+            COMMAND "${CMAKE_CXX_COMPILER}" -m68000 -print-file-name=include
+            OUTPUT_VARIABLE _patch_m68k_gcc_inc
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+        set(_clangd_inc_dirs
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/include"
+            ${_extra_inc_dirs}
+            ${PATCH_INCLUDE_DIRS}
+        )
+        list(REMOVE_DUPLICATES _clangd_inc_dirs)
+
+        string(CONCAT _clangd_content
+            "CompileFlags:\n"
+            "  Remove:\n"
+            "    - -m68000\n"
+            "    - -mlra\n"
+            "    - -fconserve-stack\n"
+            "    - -ffixed-a5\n"
+            "    - -fipa-pta\n"
+            "    - -fgcse-after-reload\n"
+            "    - -fgcse-sm\n"
+            "    - -fgcse-las\n"
+            "    - -Wframe-larger-than=*\n"
+            "    - -Wa,*\n"
+            "  Add:\n"
+            "    - --target=m68k-unknown-elf\n"
+            "    - -std=c++20\n"
+            "    - -ffreestanding\n"
+        )
+        if(_patch_m68k_gcc_inc AND NOT _patch_m68k_gcc_inc STREQUAL "include")
+            string(APPEND _clangd_content "    - -isystem${_patch_m68k_gcc_inc}\n")
+        endif()
+        foreach(_inc_dir IN LISTS _clangd_inc_dirs)
+            string(APPEND _clangd_content "    - -I${_inc_dir}\n")
+        endforeach()
+        foreach(_def IN LISTS PATCH_COMPILE_DEFINITIONS)
+            if(NOT _def MATCHES "\\$<")
+                string(APPEND _clangd_content "    - -D${_def}\n")
+            endif()
+        endforeach()
+        string(APPEND _clangd_content
+            "    - -include\n"
+            "    - ${_gen_info_h}\n"
+        )
+        if(PATCH_ASSETS_HEADER)
+            string(APPEND _clangd_content
+                "    - -include\n"
+                "    - ${PATCH_ASSETS_HEADER}\n"
+            )
+        endif()
+
+        set(_project_clangd "${CMAKE_SOURCE_DIR}/.clangd")
+        set(_write_clangd TRUE)
+        if(EXISTS "${_project_clangd}")
+            file(READ "${_project_clangd}" _existing_clangd)
+            if(_existing_clangd STREQUAL "${_clangd_content}")
+                set(_write_clangd FALSE)
+            endif()
+        endif()
+        if(_write_clangd)
+            file(WRITE "${_project_clangd}" "${_clangd_content}")
+        endif()
+    endif()
 endfunction()
 
 function(cps2_add_homebrew TARGET)
     cmake_parse_arguments(
         HB
         "C17;NO_PERF_AUDIT;PERF_REPORT;PERF_STRICT"
-        "NAME;OUT_ZIP;OUT_MRA;OUT_SYM;MRA_NAME;MRA_SETNAME;MRA_META;ASSETS_HEADER;Z80;QSOUND;KEY_FILE;PERF_MAX_RAM_PCT"
+        "NAME;OUT_ZIP;OUT_MRA;OUT_SYM;MRA_NAME;MRA_SETNAME;MRA_META;ASSETS_HEADER;ASSETS_INC;Z80;QSOUND;KEY_FILE;PERF_MAX_RAM_PCT"
         "SOURCES;INCLUDE_DIRS;COMPILE_DEFINITIONS;COMPILE_OPTIONS;SPRITES;SPRITE_BLOCKS;TILES;TILEMAPS;SFX;BGM;SEQ"
         ${ARGN}
     )
@@ -532,35 +717,65 @@ function(cps2_add_homebrew TARGET)
         list(APPEND _pack_deps "${_sq_path}")
     endforeach()
 
+    set(_has_asm_sources FALSE)
+    foreach(_src IN LISTS HB_SOURCES)
+        if(_src MATCHES "\\.[sS]$" OR _src MATCHES "\\.[aA][sS][mM]$")
+            set(_has_asm_sources TRUE)
+            break()
+        endif()
+    endforeach()
+    if(_has_asm_sources AND NOT HB_ASSETS_INC)
+        set(HB_ASSETS_INC "${CMAKE_CURRENT_BINARY_DIR}/assets.inc")
+    endif()
+
     set(_extra_sources)
     set(_extra_inc_dirs "${HB_INCLUDE_DIRS}")
+    set(_asm_extra_deps)
     set(_hdr_arg)
     if(HB_SPRITES OR HB_SPRITE_BLOCKS OR HB_TILES OR HB_TILEMAPS OR HB_SFX OR HB_BGM OR HB_SEQ)
         get_filename_component(_assets_dir "${HB_ASSETS_HEADER}" DIRECTORY)
         list(APPEND _extra_inc_dirs "${_assets_dir}")
+        set(_hdr_outputs "${HB_ASSETS_HEADER}")
+        set(_hdr_cmd_args --header "${HB_ASSETS_HEADER}")
+        if(HB_ASSETS_INC)
+            get_filename_component(_assets_inc_dir "${HB_ASSETS_INC}" DIRECTORY)
+            list(APPEND _extra_inc_dirs "${_assets_inc_dir}")
+            list(APPEND _hdr_outputs "${HB_ASSETS_INC}")
+            list(APPEND _hdr_cmd_args --asm-header "${HB_ASSETS_INC}")
+            list(APPEND _asm_extra_deps "${HB_ASSETS_INC}")
+        endif()
         add_custom_command(
-            OUTPUT "${HB_ASSETS_HEADER}"
-            COMMAND "${CPS2_PACKER}" --header "${HB_ASSETS_HEADER}" ${_pack_args}
+            OUTPUT ${_hdr_outputs}
+            COMMAND "${CPS2_PACKER}" ${_hdr_cmd_args} ${_pack_args}
             DEPENDS ${_pack_deps} "${CPS2_PACKER}"
-            COMMENT "Generating ${HB_ASSETS_HEADER} for ${TARGET}"
+            COMMENT "Generating asset headers for ${TARGET}"
             VERBATIM
         )
         list(APPEND _extra_sources "${HB_ASSETS_HEADER}")
         set(_hdr_arg --header "${HB_ASSETS_HEADER}")
     endif()
 
+    cps2_split_and_assemble_vasm(${TARGET} _hb_c_srcs _hb_asm_objs
+        SOURCES ${HB_SOURCES}
+        INCLUDE_DIRS ${_extra_inc_dirs}
+        EXTRA_DEPS ${_asm_extra_deps}
+    )
+
     set(_elf "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.elf")
     set(_bin "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.bin")
     set(_rom_dir "${CMAKE_CURRENT_BINARY_DIR}/rom")
 
-    add_executable(${TARGET}.elf ${HB_SOURCES} ${_extra_sources} "${CPS2_CRT0}")
+    add_executable(${TARGET}.elf ${_hb_c_srcs} ${_hb_asm_objs} ${_extra_sources} "${CPS2_CRT0}" "${CPS2_ASM_KERNELS}")
     set_target_properties(${TARGET}.elf PROPERTIES
         SUFFIX ""
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         OUTPUT_NAME "${TARGET}.elf"
         CXX_SCAN_FOR_MODULES OFF
     )
-    if(HB_C17)
+    if(NOT _hb_c_srcs)
+        set_target_properties(${TARGET}.elf PROPERTIES LINKER_LANGUAGE C)
+        target_link_libraries(${TARGET}.elf PRIVATE cps2_sdk)
+    elseif(HB_C17)
         set_target_properties(${TARGET}.elf PROPERTIES LINKER_LANGUAGE CXX)
         target_compile_options(${TARGET}.elf PRIVATE
             -std=c17 -flto -fipa-pta -fgcse-after-reload -fgcse-sm -fgcse-las
@@ -581,7 +796,7 @@ function(cps2_add_homebrew TARGET)
     if(_extra_inc_dirs)
         target_include_directories(${TARGET}.elf PRIVATE ${_extra_inc_dirs})
     endif()
-    add_dependencies(${TARGET}.elf cps2_crt0)
+    add_dependencies(${TARGET}.elf cps2_crt0 cps2_asm_kernels)
 
     if(HB_Z80)
         if(NOT IS_ABSOLUTE "${HB_Z80}")
@@ -702,7 +917,11 @@ if(CPS2_WRITE_IDE_FILES)
 
     file(WRITE "${CMAKE_CURRENT_LIST_DIR}/.clangd"
         "CompileFlags:\n"
-        "  Remove: [-m68000]\n"
+        "  Remove:\n"
+        "    - -m68000\n"
+        "    - -mlra\n"
+        "    - -fconserve-stack\n"
+        "    - -Wframe-larger-than=*\n"
         "  Add:\n"
         "    - --target=m68k-unknown-elf\n"
         "    - -ffreestanding\n"

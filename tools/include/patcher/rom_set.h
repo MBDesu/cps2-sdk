@@ -16,6 +16,7 @@ namespace fs = std::filesystem;
 
 struct ZipEntryData {
   std::string filename;
+  std::string archivePath;
   uint32_t crc32 = 0;
   std::vector<uint8_t> data;
 };
@@ -31,14 +32,17 @@ struct LoadedBaseSet {
 };
 
 ZipEntryData *findZipRomEntry(std::vector<ZipEntryData> &entries,
-                              const CPS2::Lut::RomDesc &r);
+                              const CPS2::Lut::RomDesc &r,
+                              std::string_view preferredSubdir = {});
 
 const ZipEntryData *findZipRomEntry(const std::vector<ZipEntryData> &entries,
-                                    const CPS2::Lut::RomDesc &r);
+                                    const CPS2::Lut::RomDesc &r,
+                                    std::string_view preferredSubdir = {});
 
 LoadedBaseSet loadBaseZipSet(const fs::path &zipPath,
                              const fs::path &keyOverride = {},
-                             std::string_view gameOverride = {});
+                             std::string_view gameOverride = {},
+                             const fs::path &parentZipPath = {});
 
 void writePatchedZipSet(LoadedBaseSet &base, const fs::path &outZipPath);
 

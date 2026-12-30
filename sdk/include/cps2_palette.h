@@ -2,6 +2,7 @@
 #ifndef CPS2_SDK_PALETTE_H
 #define CPS2_SDK_PALETTE_H
 
+#include "cps2_asm.h"
 #include "cps2_hw.h"
 #include "cps2_math.h"
 #include <stdint.h>
@@ -138,11 +139,7 @@ inline void load(PalPage page, uint32_t slot, const uint16_t *colors16) {
   const uint32_t base = bank_word_base(active_bank()) +
                         ((static_cast<uint32_t>(page) & 3u) * 0x200u) +
                         ((slot & 31u) * 16u);
-  volatile uint16_t *dst = &gfx_ram()[base];
-  for (uint32_t i = 0; i < 16u; ++i) {
-    asm volatile("" : "+r"(dst));
-    dst[i] = colors16[i];
-  }
+  asm_ops::pal_load(&gfx_ram()[base], colors16);
 }
 
 inline void load(PalPage page, uint32_t slot, const TileSheet &sheet) {
@@ -187,23 +184,13 @@ inline void set_brightness(PalPage page, uint32_t slot, uint8_t level_0_to_15) {
   const uint32_t base = bank_word_base(active_bank()) +
                         ((static_cast<uint32_t>(page) & 3u) * 0x200u) +
                         ((slot & 31u) * 16u);
-  volatile uint16_t *dst = &gfx_ram()[base];
-  const uint16_t br = static_cast<uint16_t>((level_0_to_15 > 15u ? 15u : level_0_to_15) << 12);
-  for (uint16_t i = 0; i < 16u; ++i) {
-    asm volatile("" : "+r"(dst));
-    dst[i] = static_cast<uint16_t>(br | (dst[i] & 0x0fffu));
-  }
+  asm_ops::pal_brightness(&gfx_ram()[base], 16u, level_0_to_15);
 }
 
 // Adjust brightness across all 4 visible palette pages (Obj + Scroll1..3).
 inline void set_screen_brightness(uint8_t level_0_to_15) {
   const uint32_t base = bank_word_base(active_bank());
-  volatile uint16_t *dst = &gfx_ram()[base];
-  const uint16_t br = static_cast<uint16_t>((level_0_to_15 > 15u ? 15u : level_0_to_15) << 12);
-  for (uint32_t i = 0; i < 4u * 0x200u; ++i) {
-    asm volatile("" : "+r"(dst));
-    dst[i] = static_cast<uint16_t>(br | (dst[i] & 0x0fffu));
-  }
+  asm_ops::pal_brightness(&gfx_ram()[base], 4u * 0x200u, level_0_to_15);
 }
 
 // Fade/flash a subpalette from `colors16` toward `target_color` (e.g. white 0xFFFF).
@@ -225,7 +212,114 @@ inline void commit_bank(uint8_t bank) {
 
 inline void commit() { commit_bank(active_bank()); }
 
+/// Rotate palette entries `[first_entry, first_entry + count)` by 1 step in
+/// VRAM (for water, lava, neon, or cursor shimmer effects).
+inline void cycle_range(PalPage page, uint32_t slot, uint8_t first_entry,
+                        uint8_t count, bool reverse = false) {
+  if (count < 2u || first_entry >= 16u) {
+    return;
+  }
+  const uint8_t max_count = static_cast<uint8_t>(16u - first_entry);
+  const uint8_t n = (count > max_count) ? max_count : count;
+  if (n < 2u) {
+    return;
+  }
+  const uint32_t base = bank_word_base(active_bank()) +
+                        ((static_cast<uint32_t>(page) & 3u) * 0x200u) +
+                        ((slot & 31u) * 16u) + first_entry;
+  volatile uint16_t *dst = &gfx_ram()[base];
+  if (reverse) {
+    const uint16_t saved = dst[0];
+    for (uint8_t i = 0u; i + 1u < n; ++i) {
+      dst[i] = dst[i + 1u];
+    }
+    dst[n - 1u] = saved;
+  } else {
+    const uint16_t saved = dst[n - 1u];
+    for (uint8_t i = static_cast<uint8_t>(n - 1u); i > 0u; --i) {
+      dst[i] = dst[i - 1u];
+    }
+    dst[0] = saved;
+  }
+}
+
 } // namespace palette
+
+/// Timer-driven palette entry cycler using `palette::cycle_range()`.
+struct PaletteCycle {
+  PalPage page = PalPage::Scroll2;
+  uint8_t slot = 0u;
+  uint8_t first_entry = 1u;
+  uint8_t count = 4u;
+  uint8_t ticks_per_step = 6u;
+  bool reverse = false;
+  uint8_t timer = 0u;
+
+  void reset() { timer = 0u; }
+
+  bool tick() {
+    if (ticks_per_step == 0u || count < 2u) {
+      return false;
+    }
+    if (++timer < ticks_per_step) {
+      return false;
+    }
+    timer = 0u;
+    palette::cycle_range(page, slot, first_entry, count, reverse);
+    return true;
+  }
+};
+
+/// Hit-flash / fade controller for a 16-color subpalette.
+struct PaletteFlash {
+  PalPage page = PalPage::Obj;
+  uint8_t slot = 0u;
+  const uint16_t *base_palette = nullptr;
+  uint16_t flash_color = color::kWhite;
+  uint8_t level = 0u;
+  uint8_t hold_timer = 0u;
+  uint8_t fade_step = 3u;
+
+  void trigger(uint16_t target_color = color::kWhite,
+               uint8_t hold_frames = 2u, uint8_t step = 3u) {
+    flash_color = target_color;
+    hold_timer = hold_frames;
+    fade_step = (step == 0u) ? 1u : step;
+    level = 15u;
+    if (base_palette != nullptr) {
+      palette::fade_toward(page, slot, base_palette, flash_color, level);
+    }
+  }
+
+  void reset() {
+    level = 0u;
+    hold_timer = 0u;
+    if (base_palette != nullptr) {
+      palette::load(page, slot, base_palette);
+    }
+  }
+
+  bool active() const { return level != 0u; }
+
+  bool tick() {
+    if (level == 0u || base_palette == nullptr) {
+      return false;
+    }
+    if (hold_timer > 0u) {
+      --hold_timer;
+      return true;
+    }
+    level =
+        (level > fade_step) ? static_cast<uint8_t>(level - fade_step) : 0u;
+    if (level == 0u) {
+      palette::load(page, slot, base_palette);
+    } else {
+      palette::fade_toward(page, slot, base_palette, flash_color, level);
+    }
+    return true;
+  }
+};
+
 } // namespace cps2
 
 #endif // CPS2_SDK_PALETTE_H

@@ -9,6 +9,8 @@ struct DecodedM68kInst {
   uint8_t byteLen = 0;
   bool isPcRelative = false;
   bool endsBlock = false;
+  bool hasOddWordAccess = false;
+  uint32_t oddAccessAddr = 0;
 };
 
 DecodedM68kInst inspectM68kInstruction(std::span<const uint8_t> rom,

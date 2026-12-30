@@ -2,6 +2,7 @@
 #ifndef CPS2_SDK_MEMOPS_H
 #define CPS2_SDK_MEMOPS_H
 
+#include "cps2_asm.h"
 #include <stdint.h>
 
 namespace cps2 {
@@ -9,6 +10,16 @@ namespace cps2 {
 namespace detail {
 [[gnu::error("68000 Address Error: 16-bit and 32-bit access at odd address")]]
 void odd_address_access_error();
+
+template <unsigned long N> struct RawUintForSize {
+  using Type = uint32_t;
+};
+template <> struct RawUintForSize<1u> {
+  using Type = uint8_t;
+};
+template <> struct RawUintForSize<2u> {
+  using Type = uint16_t;
+};
 } // namespace detail
 
 template <typename T>
@@ -70,6 +81,88 @@ template <typename T>
 [[gnu::always_inline]] inline void write32(uint32_t addr, uint32_t val) {
   write<uint32_t>(addr, val);
 }
+
+/// Compile-time typed field descriptor for RamView / RomView (zero storage).
+template <typename T, uint32_t Offset> struct Field {
+  static_assert(
+      sizeof(T) == 1u || (Offset & 1u) == 0u,
+      "68000 Address Error: multi-byte Field offsets must be even");
+  using ValueType = T;
+  static constexpr uint32_t offset = Offset;
+};
+
+/// Lightweight typed reference returned by RamView::operator[](Field<T, Off>).
+template <typename T> class FieldRef {
+public:
+  using Raw = typename detail::RawUintForSize<sizeof(T)>::Type;
+
+  constexpr explicit FieldRef(uint32_t addr) : addr_(addr) {}
+
+  [[gnu::always_inline]] inline T get() const { return cps2::read<T>(addr_); }
+  [[gnu::always_inline]] inline void set(T val) const {
+    cps2::write<T>(addr_, val);
+  }
+  [[gnu::always_inline]] inline operator T() const { return get(); }
+  [[gnu::always_inline]] inline T operator=(T val) const {
+    set(val);
+    return val;
+  }
+  [[gnu::always_inline]] inline const FieldRef &
+  operator=(const FieldRef &other) const {
+    set(other.get());
+    return *this;
+  }
+  [[gnu::always_inline]] inline void set_bits(T mask) const {
+    set(static_cast<T>(static_cast<Raw>(get()) | static_cast<Raw>(mask)));
+  }
+  [[gnu::always_inline]] inline void clear_bits(T mask) const {
+    set(static_cast<T>(static_cast<Raw>(get()) &
+                       static_cast<Raw>(~static_cast<Raw>(mask))));
+  }
+  [[gnu::always_inline]] inline T operator|=(T mask) const {
+    const T next =
+        static_cast<T>(static_cast<Raw>(get()) | static_cast<Raw>(mask));
+    set(next);
+    return next;
+  }
+  [[gnu::always_inline]] inline T operator&=(T mask) const {
+    const T next =
+        static_cast<T>(static_cast<Raw>(get()) & static_cast<Raw>(mask));
+    set(next);
+    return next;
+  }
+  [[gnu::always_inline]] inline T operator^=(T mask) const {
+    const T next =
+        static_cast<T>(static_cast<Raw>(get()) ^ static_cast<Raw>(mask));
+    set(next);
+    return next;
+  }
+  [[gnu::always_inline]] inline T operator+=(T delta) const {
+    const T next =
+        static_cast<T>(static_cast<Raw>(get()) + static_cast<Raw>(delta));
+    set(next);
+    return next;
+  }
+  [[gnu::always_inline]] inline T operator-=(T delta) const {
+    const T next =
+        static_cast<T>(static_cast<Raw>(get()) - static_cast<Raw>(delta));
+    set(next);
+    return next;
+  }
+  [[gnu::always_inline]] inline T operator++() const {
+    const T next = static_cast<T>(static_cast<Raw>(get()) + Raw(1));
+    set(next);
+    return next;
+  }
+  [[gnu::always_inline]] inline T operator--() const {
+    const T next = static_cast<T>(static_cast<Raw>(get()) - Raw(1));
+    set(next);
+    return next;
+  }
+
+private:
+  uint32_t addr_;
+};
 
 /// Lightweight, non-volatile handle to a game struct or table in 68k RAM/ROM.
 /// Confines `volatile` reads/writes to the boundary so pointers and signatures
@@ -161,6 +254,19 @@ public:
     return RamView(r32(offset));
   }
 
+  template <typename T, uint32_t Offset>
+  [[gnu::always_inline]] inline T get(Field<T, Offset>) const {
+    return read<T>(Offset);
+  }
+  template <typename T, uint32_t Offset>
+  [[gnu::always_inline]] inline void set(Field<T, Offset>, T val) const {
+    write<T>(Offset, val);
+  }
+  template <typename T, uint32_t Offset>
+  [[gnu::always_inline]] inline FieldRef<T> operator[](Field<T, Offset>) const {
+    return FieldRef<T>(base_ + Offset);
+  }
+
 private:
   uint32_t base_;
 };
@@ -216,21 +322,18 @@ public:
     return RomView(r32(offset));
   }
 
+  template <typename T, uint32_t Offset>
+  [[gnu::always_inline]] inline T get(Field<T, Offset>) const {
+    return read<T>(Offset);
+  }
+  template <typename T, uint32_t Offset>
+  [[gnu::always_inline]] inline T operator[](Field<T, Offset>) const {
+    return read<T>(Offset);
+  }
+
 private:
   uint32_t base_;
 };
-
-namespace detail {
-template <unsigned long N> struct RawUintForSize {
-  using Type = uint32_t;
-};
-template <> struct RawUintForSize<1u> {
-  using Type = uint8_t;
-};
-template <> struct RawUintForSize<2u> {
-  using Type = uint16_t;
-};
-} // namespace detail
 
 /// Typed handle to a single fixed address in 68k RAM/MMIO (zero-size helper).
 template <typename T, uint32_t Addr> struct RamVar {
@@ -297,33 +400,18 @@ namespace cps2::detail {
       *d++ = *s++;
       --n;
     }
-    if ((((reinterpret_cast<uintptr_t>(d) ^ reinterpret_cast<uintptr_t>(s)) &
-          3u) == 0u) &&
-        n >= 4u) {
-      if ((reinterpret_cast<uintptr_t>(d) & 2u) != 0u) {
-        *reinterpret_cast<uint16_t *>(d) =
-            *reinterpret_cast<const uint16_t *>(s);
-        d += 2;
-        s += 2;
-        n -= 2;
-      }
-      auto *dl = reinterpret_cast<uint32_t *>(d);
-      const auto *sl = reinterpret_cast<const uint32_t *>(s);
-      while (n >= 16u) {
-        dl[0] = sl[0];
-        dl[1] = sl[1];
-        dl[2] = sl[2];
-        dl[3] = sl[3];
-        dl += 4;
-        sl += 4;
-        n -= 16u;
-      }
-      while (n >= 4u) {
-        *dl++ = *sl++;
-        n -= 4u;
-      }
-      d = reinterpret_cast<uint8_t *>(dl);
-      s = reinterpret_cast<const uint8_t *>(sl);
+    if (n >= 64u) {
+      const uint32_t aligned = static_cast<uint32_t>(n) & ~3u;
+      asm_ops::copy32(d, s, aligned);
+      d += aligned;
+      s += aligned;
+      n -= aligned;
+    }
+    while (n >= 4u) {
+      *reinterpret_cast<uint32_t *>(d) = *reinterpret_cast<const uint32_t *>(s);
+      d += 4;
+      s += 4;
+      n -= 4u;
     }
     while (n >= 2u) {
       *reinterpret_cast<uint16_t *>(d) =
@@ -346,47 +434,7 @@ namespace cps2::detail {
 
 [[gnu::always_inline]] inline void *fast_memset(void *dst, int val,
                                                 unsigned long n) {
-  auto *d = static_cast<uint8_t *>(dst);
-  const uint8_t v = static_cast<uint8_t>(val);
-  if (n == 0u) {
-    return dst;
-  }
-  if ((reinterpret_cast<uintptr_t>(d) & 1u) != 0u) {
-    *d++ = v;
-    --n;
-  }
-  const uint16_t vw = static_cast<uint16_t>((uint16_t(v) << 8) | v);
-  if (n >= 4u) {
-    if ((reinterpret_cast<uintptr_t>(d) & 2u) != 0u) {
-      *reinterpret_cast<uint16_t *>(d) = vw;
-      d += 2;
-      n -= 2u;
-    }
-    const uint32_t vl = (uint32_t(vw) << 16) | vw;
-    auto *dl = reinterpret_cast<uint32_t *>(d);
-    while (n >= 16u) {
-      dl[0] = vl;
-      dl[1] = vl;
-      dl[2] = vl;
-      dl[3] = vl;
-      dl += 4;
-      n -= 16u;
-    }
-    while (n >= 4u) {
-      *dl++ = vl;
-      n -= 4u;
-    }
-    d = reinterpret_cast<uint8_t *>(dl);
-  }
-  while (n >= 2u) {
-    *reinterpret_cast<uint16_t *>(d) = vw;
-    d += 2;
-    n -= 2u;
-  }
-  if (n != 0u) {
-    *d = v;
-  }
-  return dst;
+  return cps2_asm_memset(dst, val, n);
 }
 
 [[gnu::always_inline]] inline void *fast_memmove(void *dst, const void *src,
@@ -477,53 +525,11 @@ copy_pairs_volatile(volatile uint32_t *dst, const void *src,
   return d;
 }
 
-namespace detail {
-
-[[gnu::noinline]] inline void copy32_movem(volatile uint32_t *d,
-                                           const volatile uint32_t *s,
-                                           uint16_t chunks32) {
-  uint16_t db = static_cast<uint16_t>(chunks32 - 1u);
-  asm volatile(
-      "1:\n\t"
-      "movem.l (%[s])+, %%d0-%%d6/%%a2\n\t"
-      "movem.l %%d0-%%d6/%%a2, (%[d])\n\t"
-      "lea     32(%[d]), %[d]\n\t"
-      "dbra    %[c], 1b\n\t"
-      : [s] "+a"(s), [d] "+a"(d), [c] "+d"(db)
-      :
-      : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "a2", "cc", "memory");
-}
-
-} // namespace detail
-
 /// Copy `byte_len` bytes (rounded down to 4-byte longwords) between RAM/ROM
-/// buffers or raw 68000 addresses using a 32-byte movem.l burst for larger
-/// copies (>= 128B) and 4x-unrolled 32-bit transfers for small copies.
+/// buffers or raw 68000 addresses using a5-safe 64-byte movem.l bursts.
 [[gnu::always_inline]] inline void
 copy32(volatile void *dst, const volatile void *src, uint32_t byte_len) {
-  auto *d = static_cast<volatile uint32_t *>(dst);
-  const auto *s = static_cast<const volatile uint32_t *>(src);
-  if (byte_len >= 128u) {
-    const uint16_t chunks32 = static_cast<uint16_t>(byte_len >> 5);
-    detail::copy32_movem(d, s, chunks32);
-    const uint32_t copied_words = static_cast<uint32_t>(chunks32) << 3;
-    d += copied_words;
-    s += copied_words;
-    byte_len &= 31u;
-  }
-  uint16_t chunks = static_cast<uint16_t>(byte_len >> 4);
-  for (; chunks != 0u; --chunks) {
-    d[0] = s[0];
-    d[1] = s[1];
-    d[2] = s[2];
-    d[3] = s[3];
-    d += 4;
-    s += 4;
-  }
-  uint16_t rem = static_cast<uint16_t>((byte_len & 0x0fu) >> 2);
-  for (; rem != 0u; --rem) {
-    *d++ = *s++;
-  }
+  asm_ops::copy32(dst, src, byte_len);
 }
 
 [[gnu::always_inline]] inline void

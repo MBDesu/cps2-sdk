@@ -14,7 +14,7 @@ _vectors:
         dc.l    _irq_ignore                     ; 9 ($24): Trace
         dc.l    _exc_linea                      ; 10 ($28): Line-A Emulator
         dc.l    _exc_linef                      ; 11 ($2C): Line-F Emulator
-        dcb.l   14,_irq_ignore                  ; 12..25 ($30..$64): Reserved & Level 1 IRQ
+        dcb.l   14,_irq_ignore                  ; 12..25 ($30..$64): Reserved and Level 1 IRQ
         dc.l    _vblank_handler                 ; 26 ($68): Level 2 Autovector (CPS2 VBlank IRQ)
         dc.l    _vblank_handler                 ; 27 ($6C): Level 3 Autovector
         dc.l    _raster_handler                 ; 28 ($70): Level 4 Autovector (CPS-B Scanline IRQ)

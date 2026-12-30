@@ -4,6 +4,9 @@
 
 namespace {
 
+inline constexpr cps2::RomView kRomHeader{0x001000u};
+inline constexpr cps2::Field<uint32_t, 0u> kRomWordField{};
+
 cps2::Input g_input;
 cps2::ThrottledObjBatch<32> g_banner;
 bool g_show_banner = true;
@@ -28,13 +31,16 @@ CPS2_VBLANK_HOOK(on_vblank, cps2::patch::AfterOrig) {
     return;
   }
 
+  const uint32_t rom_word = kRomHeader[kRomWordField];
   if (auto obj = cps2::ScopedObjWriter::from_tail(0x700000u); obj.valid()) {
     g_banner.render(
         obj, g_frames, 0x03u,
-        [](cps2::ObjBatch<32> &b, uint32_t frames) {
+        [](cps2::ObjBatch<32> &b, uint32_t frames, uint32_t word) {
           b.draw_text(16, 16, "CPS2 PATCH OK");
           b.draw_uint(16, 32, frames, 0u, 6u);
+          b.draw_text(16, 48, "ROM:");
+          b.draw_hex(56, 48, word, 0u, 8u);
         },
-        g_frames);
+        g_frames, rom_word);
   }
 }

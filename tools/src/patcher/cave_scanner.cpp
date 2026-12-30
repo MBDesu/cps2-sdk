@@ -6,29 +6,101 @@
 #include <algorithm>
 #include <stdexcept>
 
+namespace {
+
+std::vector<uint8_t> buildProgBackedMask(const LoadedBaseSet &base) {
+  const size_t n = base.encryptedProg.size();
+  if (!base.game) {
+    return std::vector<uint8_t>(n, 1u);
+  }
+  std::vector<uint8_t> backed(n, 0u);
+  for (uint16_t i = 0; i < base.game->romCount; ++i) {
+    const auto &r = CPS2::Lut::kRoms[base.game->romStart + i];
+    if (r.region != CPS2::Lut::Region::Program) {
+      continue;
+    }
+    const size_t lo = std::min<size_t>(r.offset, n);
+    const size_t hi = std::min<size_t>(static_cast<size_t>(r.offset) + r.size, n);
+    if (hi > lo) {
+      std::fill(backed.begin() + static_cast<std::ptrdiff_t>(lo),
+                backed.begin() + static_cast<std::ptrdiff_t>(hi), 1u);
+    }
+  }
+  return backed;
+}
+
+} // namespace
+
+bool isProgRangeBacked(const LoadedBaseSet &base, uint32_t start,
+                       uint32_t end) {
+  if (end <= start || end > base.encryptedProg.size()) {
+    return false;
+  }
+  if (!base.game) {
+    return true;
+  }
+  const auto backed = buildProgBackedMask(base);
+  for (uint32_t i = start; i < end; ++i) {
+    if (!backed[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+CodeCave validateCodeCave(const LoadedBaseSet &base, uint32_t origin,
+                          uint32_t length, uint32_t minSize) {
+  if ((origin & 1u) != 0u || (length & 1u) != 0u) {
+    throw std::runtime_error(
+        "Explicit code cave origin and length must be even-aligned");
+  }
+  if (length < minSize) {
+    throw std::runtime_error("Explicit code cave length is too small (< " +
+                             std::to_string(minSize) + " bytes)");
+  }
+  const uint64_t end64 = static_cast<uint64_t>(origin) + length;
+  if (end64 > base.encryptedProg.size()) {
+    throw std::runtime_error("Explicit code cave is outside Program ROM bounds");
+  }
+  const uint32_t end = static_cast<uint32_t>(end64);
+  if (!isProgRangeBacked(base, origin, end)) {
+    throw std::runtime_error(
+        "Explicit code cave extends into unbacked Program ROM space (no ROM "
+        "file maps those addresses in this game's LUT)");
+  }
+  return CodeCave{origin, end};
+}
+
 CodeCave findTailCodeCave(const LoadedBaseSet &base, uint32_t minSize,
                           uint32_t safetyMargin) {
-  const uint32_t ceiling =
-      std::min<uint32_t>(base.keyFile.upperLimit * 2u,
-                         static_cast<uint32_t>(base.encryptedProg.size()));
-  const uint32_t floorByte = base.keyFile.lowerLimit * 2u;
+  const uint32_t progSize = static_cast<uint32_t>(base.encryptedProg.size());
+  const uint32_t encStart =
+      std::min<uint32_t>(base.keyFile.lowerLimit * 2u, progSize);
+  const uint32_t encEnd =
+      std::min<uint32_t>(base.keyFile.upperLimit * 2u, progSize);
 
-  if (ceiling <= floorByte + safetyMargin * 2u + minSize) {
-    throw std::runtime_error("Encrypted opcode region too small for code cave");
-  }
+  const auto backed = buildProgBackedMask(base);
 
   auto findBestRun =
-      [&](const std::vector<uint8_t> &buf) -> std::optional<CodeCave> {
+      [&](const std::vector<uint8_t> &buf, uint32_t rangeStart,
+          uint32_t rangeEnd, bool pickLargest) -> std::optional<CodeCave> {
+    if (rangeEnd <= rangeStart + safetyMargin * 2u + minSize) {
+      return std::nullopt;
+    }
     std::optional<CodeCave> best;
-    uint32_t i = floorByte;
-    while (i < ceiling) {
+    uint32_t i = rangeStart;
+    while (i < rangeEnd) {
+      if (!backed[i]) {
+        ++i;
+        continue;
+      }
       const uint8_t b = buf[i];
       if (b != 0xff && b != 0x00) {
         ++i;
         continue;
       }
       uint32_t runEnd = i + 1u;
-      while (runEnd < ceiling && buf[runEnd] == b) {
+      while (runEnd < rangeEnd && backed[runEnd] && buf[runEnd] == b) {
         ++runEnd;
       }
       const uint32_t runLen = runEnd - i;
@@ -37,7 +109,10 @@ CodeCave findTailCodeCave(const LoadedBaseSet &base, uint32_t minSize,
         const uint32_t alignedEnd = (runEnd - safetyMargin) & ~0x0fu;
         if (alignedEnd > alignedStart &&
             (alignedEnd - alignedStart) >= minSize) {
-          best = CodeCave{alignedStart, alignedEnd};
+          const CodeCave cand{alignedStart, alignedEnd};
+          if (!best || !pickLargest || cand.size() >= best->size()) {
+            best = cand;
+          }
         }
       }
       i = runEnd;
@@ -45,14 +120,35 @@ CodeCave findTailCodeCave(const LoadedBaseSet &base, uint32_t minSize,
     return best;
   };
 
-  if (auto cave = findBestRun(base.encryptedProg))
+  // Prefer caves inside the encrypted opcode region (preserves existing tail
+  // cave placement for games whose encrypted ROM has trailing free space).
+  if (auto cave = findBestRun(base.encryptedProg, encStart, encEnd, false))
     return *cave;
-  if (auto cave = findBestRun(base.decryptedProg))
+  if (auto cave = findBestRun(base.decryptedProg, encStart, encEnd, false))
     return *cave;
+
+  // Fallback: CPS2 hardware and jtcps2 bypass Feistel decryption for opcode
+  // fetches outside [lowerLimit*2, upperLimit*2), executing raw 68000 opcodes
+  // directly from ROM-backed Program space (e.g. mvsc 0x100000..0x3FFFFF).
+  std::optional<CodeCave> unencBest =
+      findBestRun(base.encryptedProg, encEnd, progSize, true);
+  if (encStart > 0x400u) {
+    if (auto lowCave =
+            findBestRun(base.encryptedProg, 0x400u, encStart, true)) {
+      if (!unencBest || lowCave->size() > unencBest->size()) {
+        unencBest = lowCave;
+      }
+    }
+  }
+  if (unencBest)
+    return *unencBest;
 
   throw std::runtime_error(
       "No contiguous code cave (>= " + std::to_string(minSize) +
-      " bytes) found in encrypted opcode region");
+      " bytes of uniform 0x00/0xFF) found in ROM-backed Program ROM. If this "
+      "ROM uses non-uniform unused padding (e.g. early CPS2 games like ssf2t), "
+      "pass --cave-origin / --cave-length (or CAVE_ORIGIN / CAVE_LENGTH in "
+      "cps2_add_patch).");
 }
 
 std::optional<DiscoveredVBlank> findVBlankHookSite(const LoadedBaseSet &base) {

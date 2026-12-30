@@ -134,6 +134,10 @@ uint32_t packPatchGfxAssets(LoadedBaseSet &base, const PatcherOptions &opts) {
   if (!opts.headerOut.empty()) {
     writeAssetsHeader(opts.headerOut, packedSheets, {}, builtinFontFirstTile);
   }
+  if (!opts.asmHeaderOut.empty()) {
+    writeAssetsAsmHeader(opts.asmHeaderOut, packedSheets, {},
+                         builtinFontFirstTile);
+  }
   if (!opts.scanCaveOnly) {
     writePatchedGfxToLut(base, decodedGfx);
   }
@@ -148,16 +152,22 @@ PatcherOptions parsePatcherArgs(int argc, char **argv) {
     const std::string arg = argv[i];
     if (arg == "--base-zip" && i + 1 < argc) {
       opts.baseZipPath = argv[++i];
+    } else if (arg == "--parent-zip" && i + 1 < argc) {
+      opts.parentZipPath = argv[++i];
     } else if (arg == "--out-zip" && i + 1 < argc) {
       opts.outZipPath = argv[++i];
     } else if (arg == "--out-ld" && i + 1 < argc) {
       opts.outLdPath = argv[++i];
     } else if (arg == "--out-info-header" && i + 1 < argc) {
       opts.outInfoHeaderPath = argv[++i];
+    } else if (arg == "--out-info-asm" && i + 1 < argc) {
+      opts.outInfoAsmPath = argv[++i];
     } else if (arg == "--out-sym" && i + 1 < argc) {
       opts.outSymPath = argv[++i];
     } else if (arg == "--header" && i + 1 < argc) {
       opts.headerOut = argv[++i];
+    } else if (arg == "--asm-header" && i + 1 < argc) {
+      opts.asmHeaderOut = argv[++i];
     } else if (arg == "--elf" && i + 1 < argc) {
       opts.elfPath = argv[++i];
     } else if (arg == "--key-file" && i + 1 < argc) {
@@ -181,6 +191,14 @@ PatcherOptions parsePatcherArgs(int argc, char **argv) {
     } else if (arg == "--hook-stack-size" && i + 1 < argc) {
       opts.hookStackSize =
           static_cast<uint32_t>(std::stoul(argv[++i], nullptr, 16));
+    } else if (arg == "--cave-origin" && i + 1 < argc) {
+      opts.caveOrigin =
+          static_cast<uint32_t>(std::stoul(argv[++i], nullptr, 16));
+      opts.hasCaveOrigin = true;
+    } else if (arg == "--cave-length" && i + 1 < argc) {
+      opts.caveLength =
+          static_cast<uint32_t>(std::stoul(argv[++i], nullptr, 16));
+      opts.hasCaveLength = true;
     } else if ((arg == "--png" || arg == "--sprite") && i + 3 < argc) {
       PngSheetSpec spec;
       spec.isSprite = (arg == "--sprite");
@@ -247,9 +265,11 @@ int runPatcher(const PatcherOptions &opts, const fs::path &argv0) {
            "[--out-sym <mod.sym>]\n"
         << "                 [--ram-origin <hex>] [--ram-length <hex>] "
            "[--hook-stack-size <hex>]\n"
+        << "                 [--cave-origin <hex>] [--cave-length <hex>]\n"
         << "                 [--sprite <SYM> <file.png> <16>] [--header "
-           "<assets.h>] [--builtin-font]\n"
-        << "                 [--key-file <path>] [--game <setname>]\n"
+           "<assets.h>] [--asm-header <assets.inc>] [--builtin-font]\n"
+        << "                 [--key-file <path>] [--game <setname>] "
+           "[--parent-zip <parent.zip>]\n"
         << "                 [--perf-report] [--perf-strict] "
            "[--no-perf-audit]\n"
         << "                 [--perf-max-hook-bytes <N>] [--perf-max-ram-pct "
@@ -266,8 +286,8 @@ int runPatcher(const PatcherOptions &opts, const fs::path &argv0) {
     return 1;
   }
 
-  auto base =
-      loadBaseZipSet(opts.baseZipPath, opts.keyFilePath, opts.gameOverride);
+  auto base = loadBaseZipSet(opts.baseZipPath, opts.keyFilePath,
+                             opts.gameOverride, opts.parentZipPath);
 
   const auto origEncryptedProg = !opts.mraOpts.outMraPath.empty()
                                      ? base.encryptedProg
@@ -276,11 +296,21 @@ int runPatcher(const PatcherOptions &opts, const fs::path &argv0) {
                                  ? buildMraGfxStream(base)
                                  : std::vector<uint8_t>{};
 
-  const auto cave = findTailCodeCave(base);
+  if (opts.hasCaveOrigin != opts.hasCaveLength) {
+    throw std::runtime_error(
+        "Both --cave-origin and --cave-length must be specified together");
+  }
+  const auto cave =
+      opts.hasCaveOrigin
+          ? validateCodeCave(base, opts.caveOrigin, opts.caveLength)
+          : findTailCodeCave(base);
   const auto vblank = findVBlankHookSite(base);
 
   if (!opts.outInfoHeaderPath.empty()) {
     writePatchInfoHeader(opts.outInfoHeaderPath, base, cave, vblank);
+  }
+  if (!opts.outInfoAsmPath.empty()) {
+    writePatchInfoAsmHeader(opts.outInfoAsmPath, base, cave, vblank);
   }
 
   if (!opts.outLdPath.empty()) {
@@ -294,10 +324,14 @@ int runPatcher(const PatcherOptions &opts, const fs::path &argv0) {
   }
 
   if (opts.scanCaveOnly) {
+    const uint32_t encStart = base.keyFile.lowerLimit * 2u;
+    const uint32_t encEnd = base.keyFile.upperLimit * 2u;
+    const bool inEncrypted = (cave.start >= encStart && cave.end <= encEnd);
     std::cout << "Game: " << base.setPrefix << " (progSize=0x" << std::hex
               << base.game->progSize << ", gfxSize=0x" << base.game->gfxSize
               << ") | Cave: 0x" << cave.start << "..0x" << cave.end << " ("
-              << std::dec << cave.size() << " bytes)\n";
+              << std::dec << cave.size() << " bytes, "
+              << (inEncrypted ? "encrypted" : "unencrypted") << ")\n";
     return 0;
   }
 
@@ -401,7 +435,8 @@ int runPatcher(const PatcherOptions &opts, const fs::path &argv0) {
     if (!formatted.empty()) {
       std::cerr << formatted;
     }
-    if (auditOpts.strict && audit.hasStrictFailure()) {
+    if (audit.hasFatalError() ||
+        (auditOpts.strict && audit.hasStrictFailure())) {
       return 1;
     }
   }

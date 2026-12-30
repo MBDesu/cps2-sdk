@@ -7,7 +7,7 @@ extern "C" [[gnu::used]] void *memcpy(void *dst, const void *src,
 }
 
 extern "C" [[gnu::used]] void *memset(void *dst, int val, unsigned long n) {
-  return cps2::detail::fast_memset(dst, val, n);
+  return cps2_asm_memset(dst, val, n);
 }
 
 extern "C" [[gnu::used]] void *memmove(void *dst, const void *src,

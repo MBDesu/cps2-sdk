@@ -23,7 +23,7 @@ struct WavSpec {
 struct PackedSound {
   bool isBgm = false;
   std::string symbol;
-  uint8_t id = 0;
+  uint16_t id = 0;
   uint16_t bank = 0x8000;
   uint16_t startAddr = 0;
   uint16_t endAddr = 0;
@@ -61,7 +61,8 @@ struct PackedAudioSet {
   std::vector<SeqHeaderEntry> seqHeaderEntries() const;
 };
 
-std::vector<uint8_t> decodeWavToQSoundPcm(const fs::path &wavPath, bool isBgm);
+std::vector<uint8_t> decodeWavToQSoundPcm(const fs::path &wavPath, bool isBgm,
+                                          uint16_t *outPitch = nullptr);
 
 PackedAudioSet packQSoundAudio(const std::vector<WavSpec> &wavSpecs,
                                const fs::path &baseQSoundPath,

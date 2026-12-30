@@ -2,7 +2,7 @@ OUTPUT_FORMAT("elf32-m68k")
 OUTPUT_ARCH(m68k)
 ENTRY(_start)
 
-/* hardware register & memory map symbols (shared with cps2.hpp) */
+/* hardware register and memory map symbols (shared with cps2.hpp) */
 /* PROVIDE(OBJ_RAM      = 0x700000); */
 /* PROVIDE(CPSA         = 0x800100); */
 /* PROVIDE(CPSB         = 0x800140); */

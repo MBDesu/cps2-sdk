@@ -90,7 +90,7 @@ uint32_t cps2_anim_tile(const Cps2SpriteAnim *anim);
 // User-implemented VBlank callback
 void cps2_on_vblank(void);
 
-// System & Video
+// System and Video
 void cps2_halt_until_vblank(void);
 uint32_t cps2_wait_vblank(void);
 uint32_t cps2_frame_count(void);
@@ -162,6 +162,8 @@ void cps2_palette_set_brightness(uint8_t page, uint8_t slot, uint8_t level);
 void cps2_palette_set_screen_brightness(uint8_t level);
 void cps2_palette_fade_toward(uint8_t page, uint8_t slot, const uint16_t *src16,
                               uint16_t target_color, uint8_t step_0_to_15);
+void cps2_palette_cycle_range(uint8_t page, uint8_t slot, uint8_t first_entry,
+                              uint8_t count, bool reverse);
 void cps2_palette_commit(void);
 
 // Scroll Planes (1, 2, 3)
@@ -323,7 +325,7 @@ bool cps2_nvram_load_record(uint8_t word_start, uint8_t magic, void *dst,
 bool cps2_nvram_save_record(uint8_t word_start, uint8_t magic, const void *src,
                             uint8_t payload_bytes);
 
-// Math & Fixed-point (Q8.8 fx16, Q16.16 fx32, trig LUTs, PRNG)
+// Math and Fixed-point (Q8.8 fx16, Q16.16 fx32, trig LUTs, PRNG)
 typedef int16_t cps2_fx16_t;
 typedef int32_t cps2_fx32_t;
 int16_t cps2_sin_raw(uint8_t angle);
@@ -336,7 +338,7 @@ void cps2_rng_seed(uint32_t s);
 uint32_t cps2_rng_u32(void);
 uint16_t cps2_rng_range(uint16_t max_excl);
 
-// Raster IRQs & Scroll 2 Row-Scroll
+// Raster IRQs and Scroll 2 Row-Scroll
 void cps2_on_raster(void);
 void cps2_raster_set_callback(void (*fn)(void));
 void cps2_raster_set_scanline(uint16_t visible_line, uint8_t counter,
@@ -351,6 +353,11 @@ void cps2_rowscroll_set_line(uint16_t visible_y, int16_t dx);
 void cps2_rowscroll_fill_sine(uint8_t phase, int16_t amplitude,
                               uint8_t freq_step, uint16_t y0,
                               uint16_t y1_excl);
+void cps2_rowscroll_fill_linear(int16_t dx_top, int16_t dx_bottom, uint16_t y0,
+                                uint16_t y1_excl);
+void cps2_rowscroll_fill_perspective(int16_t camera_x, int16_t top_scale_q8,
+                                     int16_t bottom_scale_q8, uint16_t y0,
+                                     uint16_t y1_excl);
 uint16_t cps2_raster_current_scanline(void);
 void cps2_debug_set_raster_bar(uint16_t color);
 
@@ -365,7 +372,7 @@ uint32_t cps2_prof_ticks4_to_us(uint32_t ticks4);
 uint16_t cps2_prof_ticks4_to_lines(uint32_t ticks4);
 uint16_t cps2_prof_ticks4_to_pct_x10(uint32_t ticks4);
 
-// Board Output & 3P/4P
+// Board Output and 3P/4P
 void cps2_board_set_coin_counter(uint8_t player, bool active);
 void cps2_board_set_coin_lockout(uint8_t player, bool locked);
 void cps2_input4p_poll(void);

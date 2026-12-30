@@ -32,12 +32,12 @@ enum class SysButton : uint8_t {
 
 enum class In2Bit : uint16_t {
   EepromDo = 1u << 0,
+  Test = 1u << 1,
   P1Start = 1u << 8,
   P2Start = 1u << 9,
   Service = 1u << 10,
   P1Coin = 1u << 12,
   P2Coin = 1u << 13,
-  Test = 1u << 14,
 };
 
 constexpr Button operator|(Button a, Button b) {

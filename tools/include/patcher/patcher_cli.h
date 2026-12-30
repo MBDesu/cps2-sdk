@@ -15,11 +15,14 @@ namespace fs = std::filesystem;
 
 struct PatcherOptions {
   fs::path baseZipPath;
+  fs::path parentZipPath;
   fs::path outZipPath;
   fs::path outLdPath;
   fs::path outInfoHeaderPath;
+  fs::path outInfoAsmPath;
   fs::path outSymPath;
   fs::path headerOut;
+  fs::path asmHeaderOut;
   fs::path elfPath;
   fs::path keyFilePath;
   fs::path initProjectDir;
@@ -36,6 +39,10 @@ struct PatcherOptions {
   uint32_t ramLength = 0x004000u;
   bool hasRamOrigin = false;
   uint32_t hookStackSize = 0u; // 0 = auto-size from remaining PATCH_RAM
+  uint32_t caveOrigin = 0u;
+  uint32_t caveLength = 0u;
+  bool hasCaveOrigin = false;
+  bool hasCaveLength = false;
 
   std::vector<PngSheetSpec> pngSpecs;
   MraOptions mraOpts;

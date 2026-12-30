@@ -2,6 +2,7 @@
 #ifndef CPS2_SDK_SCROLL_H
 #define CPS2_SDK_SCROLL_H
 
+#include "cps2_asm.h"
 #include "cps2_fmt.h"
 #include "cps2_hw.h"
 #include "cps2_palette.h"
@@ -91,11 +92,9 @@ inline void init(LayerMask enable = LayerMask::All) {
 
 inline void set_background(uint16_t color) {
   palette::set_entry(PalPage::Scroll3, 31u, 1u, color);
-  volatile uint16_t *map = &gfx_ram()[0x6000u];
-  for (uint16_t i = 0u; i < 64u * 64u; ++i) {
-    *(map + i * 2u) = tile::kSolid32;
-    *(map + i * 2u + 1u) = 31u;
-  }
+  const uint32_t entry =
+      (static_cast<uint32_t>(tile::kSolid32) << 16) | 31u;
+  asm_ops::fill32(&gfx_ram()[0x6000u], entry, 64u * 64u);
   palette::commit();
 }
 
@@ -213,12 +212,9 @@ public:
   constexpr uint8_t tile_size() const { return tile_size_; }
 
   void clear(uint16_t tile = 0x0000u, uint8_t palette = 0) const {
-    volatile uint16_t *map = &gfx_ram()[word_base_];
-    const uint16_t attr = static_cast<uint16_t>(palette & 0x1fu);
-    for (uint32_t i = 0; i < 64u * 64u; ++i) {
-      *(map + i * 2u) = tile;
-      *(map + i * 2u + 1u) = attr;
-    }
+    const uint32_t entry =
+        (static_cast<uint32_t>(tile) << 16) | static_cast<uint16_t>(palette & 0x1fu);
+    asm_ops::fill32(&gfx_ram()[word_base_], entry, 64u * 64u);
   }
 
   void box(int col, int row, int width, int height, uint16_t tile,

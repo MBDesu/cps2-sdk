@@ -1,5 +1,6 @@
 #pragma once
 #include "cps2_memops.h"
+#include "cps2_snapshot.h"
 #include "cps2_vram.h"
 #include <stdint.h>
 
@@ -29,7 +30,8 @@ extern "C" void _cps2_patch_rts_stub();
 struct HookRegs {
   uint32_t d[8];
   uint32_t a[7];
-  uint16_t sr; // status register saved at hook entry (low byte restored via RTR)
+  uint16_t
+      sr; // status register saved at hook entry (low byte restored via RTR)
   uint32_t pc; // return address (defaults to trampoline resume / post-hook PC)
 
   template <typename T = uint32_t> volatile T *ptr(int reg) const {
@@ -53,7 +55,8 @@ struct HookRegs {
 
   void set_pc(uint32_t addr) { pc = addr; }
   void return_from_callee() {
-    pc = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&_cps2_patch_rts_stub));
+    pc = static_cast<uint32_t>(
+        reinterpret_cast<uintptr_t>(&_cps2_patch_rts_stub));
   }
 };
 static_assert(sizeof(HookRegs) == 66);
@@ -86,15 +89,12 @@ template <> struct HookStackMarker<true> {
       enabled asm("_cps2_use_private_stack") = 1;
 };
 
-// automatically invoked by cps2_patcher trampolines before any hook runs;
-// kept as an inline wrapper for backwards compatibility
-extern "C" [[gnu::used]] inline void _cps2_patch_init_once() {
-  static uint32_t sentinel;
-  constexpr uint32_t kInitMagic = 0x43505332u; // "CPS2"
-  if (sentinel == kInitMagic) {
-    return;
-  }
+namespace detail {
 
+[[gnu::used]] inline volatile uint32_t
+    patch_init_sentinel asm("_cps2_patch_init_sentinel") = 0u;
+
+[[gnu::noinline, gnu::cold]] inline void patch_init_once_cold() {
   uint32_t *dst32 = reinterpret_cast<uint32_t *>(_cps2_data_start);
   const uint32_t *src32 = reinterpret_cast<const uint32_t *>(_cps2_data_load);
   const uint32_t *data_end32 = reinterpret_cast<const uint32_t *>(
@@ -119,7 +119,19 @@ extern "C" [[gnu::used]] inline void _cps2_patch_init_once() {
     *bss++ = 0u;
   }
 
-  sentinel = kInitMagic;
+  patch_init_sentinel = 0x43505332u; // "CPS2"
+}
+
+} // namespace detail
+
+// automatically invoked by cps2_patcher trampolines before any hook runs;
+// kept as an inline wrapper for backwards compatibility
+extern "C" [[gnu::used]] inline void _cps2_patch_init_once() {
+  constexpr uint32_t kInitMagic = 0x43505332u; // "CPS2"
+  if (detail::patch_init_sentinel == kInitMagic) {
+    return;
+  }
+  detail::patch_init_once_cold();
 }
 
 inline void init_once() { _cps2_patch_init_once(); }
@@ -195,28 +207,27 @@ template <auto Impl, typename... Args>
 inline void call_rom(uint32_t rom_addr, HookRegs &io) {
   register uint32_t a0_io asm("a0") = reinterpret_cast<uintptr_t>(&io);
   register uint32_t a1_target asm("a1") = rom_addr;
-  __asm__ volatile(
-      "movem.l %%d2-%%d7/%%a2-%%a6,-(%%sp)\n\t"
-      "move.l %%a0,-(%%sp)\n\t"
-      "pea 1f(%%pc)\n\t"
-      "move.l %%a1,-(%%sp)\n\t"
-      "movem.l (%%a0),%%d0-%%d7\n\t"
-      "movem.l 36(%%a0),%%a1-%%a6\n\t"
-      "movea.l 32(%%a0),%%a0\n\t"
-      "rts\n"
-      "1:\n\t"
-      "move.w %%sr,-(%%sp)\n\t"
-      "move.l %%a0,-(%%sp)\n\t"
-      "movea.l 6(%%sp),%%a0\n\t"
-      "movem.l %%d0-%%d7,(%%a0)\n\t"
-      "movem.l %%a1-%%a6,36(%%a0)\n\t"
-      "move.l (%%sp)+,32(%%a0)\n\t"
-      "move.w (%%sp)+,60(%%a0)\n\t"
-      "addq.l #4,%%sp\n\t"
-      "movem.l (%%sp)+,%%d2-%%d7/%%a2-%%a6\n\t"
-      : "+a"(a0_io), "+a"(a1_target)
-      :
-      : "d0", "d1", "memory", "cc");
+  __asm__ volatile("movem.l %%d2-%%d7/%%a2-%%a6,-(%%sp)\n\t"
+                   "move.l %%a0,-(%%sp)\n\t"
+                   "pea 1f(%%pc)\n\t"
+                   "move.l %%a1,-(%%sp)\n\t"
+                   "movem.l (%%a0),%%d0-%%d7\n\t"
+                   "movem.l 36(%%a0),%%a1-%%a6\n\t"
+                   "movea.l 32(%%a0),%%a0\n\t"
+                   "rts\n"
+                   "1:\n\t"
+                   "move.w %%sr,-(%%sp)\n\t"
+                   "move.l %%a0,-(%%sp)\n\t"
+                   "movea.l 6(%%sp),%%a0\n\t"
+                   "movem.l %%d0-%%d7,(%%a0)\n\t"
+                   "movem.l %%a1-%%a6,36(%%a0)\n\t"
+                   "move.l (%%sp)+,32(%%a0)\n\t"
+                   "move.w (%%sp)+,60(%%a0)\n\t"
+                   "addq.l #4,%%sp\n\t"
+                   "movem.l (%%sp)+,%%d2-%%d7/%%a2-%%a6\n\t"
+                   : "+a"(a0_io), "+a"(a1_target)
+                   :
+                   : "d0", "d1", "memory", "cc");
 }
 
 // Call a commercial 68000 ROM subroutine taking no register inputs/outputs
@@ -224,6 +235,112 @@ inline void call_rom(uint32_t rom_addr) {
   HookRegs io{};
   call_rom(rom_addr, io);
 }
+
+enum class Reg : uint8_t {
+  D0 = 0,
+  D1 = 1,
+  D2 = 2,
+  D3 = 3,
+  D4 = 4,
+  D5 = 5,
+  D6 = 6,
+  D7 = 7,
+  A0 = 8,
+  A1 = 9,
+  A2 = 10,
+  A3 = 11,
+  A4 = 12,
+  A5 = 13,
+  A6 = 14,
+  None = 255,
+};
+
+template <Reg R, typename T> struct Arg {
+  static_assert(R != Reg::None, "Arg register cannot be Reg::None");
+  static constexpr Reg reg = R;
+  using Type = T;
+};
+
+namespace detail {
+
+template <typename T> inline constexpr bool is_pointer_v = false;
+template <typename T> inline constexpr bool is_pointer_v<T *> = true;
+
+template <typename A, typename B> inline constexpr bool is_same_v = false;
+template <typename T> inline constexpr bool is_same_v<T, T> = true;
+
+template <Reg R, typename T>
+[[gnu::always_inline]] inline void pack_reg(HookRegs &io, T val) {
+  static_assert(static_cast<uint8_t>(R) < 15u, "Invalid 68000 register");
+  uint32_t raw = 0u;
+  if constexpr (is_same_v<T, cps2::RamView> || is_same_v<T, cps2::RomView>) {
+    raw = val.addr();
+  } else if constexpr (is_pointer_v<T>) {
+    raw = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(val));
+  } else {
+    raw = static_cast<uint32_t>(val);
+  }
+  if constexpr (static_cast<uint8_t>(R) < 8u) {
+    io.d[static_cast<uint8_t>(R)] = raw;
+  } else {
+    io.a[static_cast<uint8_t>(R) - 8u] = raw;
+  }
+}
+
+template <Reg R, typename T>
+[[gnu::always_inline]] inline T unpack_reg(const HookRegs &io) {
+  if constexpr (is_same_v<T, void> || R == Reg::None) {
+    return;
+  } else {
+    static_assert(static_cast<uint8_t>(R) < 15u, "Invalid 68000 register");
+    const uint32_t raw = (static_cast<uint8_t>(R) < 8u)
+                             ? io.d[static_cast<uint8_t>(R)]
+                             : io.a[static_cast<uint8_t>(R) - 8u];
+    if constexpr (is_same_v<T, cps2::RamView> || is_same_v<T, cps2::RomView>) {
+      return T(raw);
+    } else if constexpr (is_pointer_v<T>) {
+      return reinterpret_cast<T>(static_cast<uintptr_t>(raw));
+    } else if constexpr (is_same_v<T, bool>) {
+      return static_cast<uint8_t>(raw) != 0u;
+    } else {
+      return static_cast<T>(raw);
+    }
+  }
+}
+
+} // namespace detail
+
+/// Strongly typed wrapper around cps2::patch::call_rom() for invoking
+/// commercial 68000 ROM subroutines like normal C++ functions.
+/// Preserves live A5 game globals unless overridden by an Arg<Reg::A5, ...>.
+template <uint32_t Addr, Reg RetReg, typename RetType, typename... ArgSpecs>
+struct RomFn {
+  static_assert(detail::is_same_v<RetType, void> || RetReg != Reg::None,
+                "Non-void RomFn requires a return Reg");
+  static constexpr uint32_t address = Addr;
+  static constexpr bool kOverridesA5 =
+      (false || ... || (ArgSpecs::reg == Reg::A5));
+
+  static inline RetType call(typename ArgSpecs::Type... args) {
+    HookRegs io{};
+    if constexpr (!kOverridesA5) {
+      __asm__ volatile("move.l %%a5, %0" : "=rm"(io.a[5]));
+    }
+    (detail::pack_reg<ArgSpecs::reg>(io, args), ...);
+    call_rom(Addr, io);
+    return detail::unpack_reg<RetReg, RetType>(io);
+  }
+
+  static inline RetType call_with_regs(HookRegs &io,
+                                       typename ArgSpecs::Type... args) {
+    (detail::pack_reg<ArgSpecs::reg>(io, args), ...);
+    call_rom(Addr, io);
+    return detail::unpack_reg<RetReg, RetType>(io);
+  }
+};
+
+template <uint32_t Addr, typename... ArgSpecs>
+using RomProc = RomFn<Addr, Reg::None, void, ArgSpecs...>;
 
 } // namespace cps2::patch
 
@@ -365,13 +482,12 @@ template <unsigned long N> constexpr m68k::Code<N> cstr(const char (&str)[N]) {
                 "PATCH_ASM max_bytes must be even");                           \
   [[gnu::used, gnu::noinline, gnu::section(".cps2_patch_asm_discard")]]        \
   static void CPS2_DETAIL_CONCAT(cps2_patch_asm_, __COUNTER__)() {             \
-    __asm__ volatile(                                                          \
-        ".pushsection .cps2_patches, \"a\", @progbits\n\t"                     \
-        ".long %c0\n\t"                                                        \
-        ".long 99991f - 99990f\n\t"                                            \
-        "99990:\n\t"                                                           \
-        :                                                                      \
-        : "i"(static_cast<uint32_t>(addr_expr)));                              \
+    __asm__ volatile(".pushsection .cps2_patches, \"a\", @progbits\n\t"        \
+                     ".long %c0\n\t"                                           \
+                     ".long 99991f - 99990f\n\t"                               \
+                     "99990:\n\t"                                              \
+                     :                                                         \
+                     : "i"(static_cast<uint32_t>(addr_expr)));                 \
     __asm__ volatile(asm_body);                                                \
     __asm__ volatile(                                                          \
         "\n\t99991:\n\t"                                                       \
@@ -469,21 +585,22 @@ template <unsigned long N> constexpr m68k::Code<N> cstr(const char (&str)[N]) {
 
 #define CPS2_DETAIL_HOOK_REPLACE_3(target_addr_expr, fn_name, flags_expr)      \
   CPS2_DETAIL_HOOK_3(target_addr_expr, fn_name,                                \
-                     ::cps2::patch::SkipOrig | static_cast<uint32_t>(flags_expr))
+                     ::cps2::patch::SkipOrig |                                 \
+                         static_cast<uint32_t>(flags_expr))
 
 #define CPS2_DETAIL_HOOK_REPLACE_2(target_addr_expr, fn_name)                  \
   CPS2_DETAIL_HOOK_3(target_addr_expr, fn_name, ::cps2::patch::SkipOrig)
 
 #define CPS2_DETAIL_HOOK_REPLACE_CTX_3(target_addr_expr, fn_name, flags_expr)  \
-  CPS2_DETAIL_HOOK_CTX_3(                                                      \
-      target_addr_expr, fn_name,                                               \
-      ::cps2::patch::SkipOrig | static_cast<uint32_t>(flags_expr))
+  CPS2_DETAIL_HOOK_CTX_3(target_addr_expr, fn_name,                            \
+                         ::cps2::patch::SkipOrig |                             \
+                             static_cast<uint32_t>(flags_expr))
 
 #define CPS2_DETAIL_HOOK_REPLACE_CTX_2(target_addr_expr, fn_name)              \
   CPS2_DETAIL_HOOK_CTX_3(target_addr_expr, fn_name, ::cps2::patch::SkipOrig)
 
 // -----------------------------------------------------------------------------
-// Public ROM patching & hook macros
+// Public ROM patching and hook macros
 // -----------------------------------------------------------------------------
 
 // overwrite 68000 program ROM (encrypted opcode/immediate space) at a 16-bit
@@ -506,8 +623,9 @@ template <unsigned long N> constexpr m68k::Code<N> cstr(const char (&str)[N]) {
   CPS2_DETAIL_SELECT_2_OR_3(__VA_ARGS__, CPS2_DETAIL_PATCH_ASM_3,              \
                             CPS2_DETAIL_PATCH_ASM_2)(__VA_ARGS__)
 
-// Overwrite encrypted program ROM bytes [start_addr, end_addr) with NOP (0x4e71)
-// instructions. Both bounds must be 16-bit aligned with end_addr > start_addr.
+// Overwrite encrypted program ROM bytes [start_addr, end_addr) with NOP
+// (0x4e71) instructions. Both bounds must be 16-bit aligned with end_addr >
+// start_addr.
 #define PATCH_NOP_RANGE(start_addr, end_addr)                                  \
   static_assert(((static_cast<uint32_t>(start_addr)) & 1u) == 0u,              \
                 "PATCH_NOP_RANGE start must be 16-bit aligned");               \
@@ -516,10 +634,10 @@ template <unsigned long N> constexpr m68k::Code<N> cstr(const char (&str)[N]) {
   static_assert(static_cast<uint32_t>(end_addr) >                              \
                     static_cast<uint32_t>(start_addr),                         \
                 "PATCH_NOP_RANGE requires end > start");                       \
-  PATCH((start_addr), ::cps2::m68k::nop(),                                     \
-        ((static_cast<uint32_t>(end_addr) -                                    \
-          static_cast<uint32_t>(start_addr)) /                                 \
-         2u))
+  PATCH(                                                                       \
+      (start_addr), ::cps2::m68k::nop(),                                       \
+      ((static_cast<uint32_t>(end_addr) - static_cast<uint32_t>(start_addr)) / \
+       2u))
 
 // Overwrite unencrypted ROM data (strings, tables, palettes) at any byte
 // address. Optional 3rd argument repeats `data` `count` times
@@ -559,7 +677,7 @@ template <unsigned long N> constexpr m68k::Code<N> cstr(const char (&str)[N]) {
   CPS2_DETAIL_SELECT_2_OR_3(__VA_ARGS__, CPS2_DETAIL_HOOK_REPLACE_CTX_3,       \
                             CPS2_DETAIL_HOOK_REPLACE_CTX_2)(__VA_ARGS__)
 
-// Ergonomic replace shorthands using PrivateStack + SaveAllRegs
+// Shorthand replace macros using PrivateStack + SaveAllRegs
 #define PATCH_REPLACE(target_addr, fn_name)                                    \
   CPS2_HOOK_REPLACE(target_addr, fn_name,                                      \
                     ::cps2::patch::PrivateStack | ::cps2::patch::SaveAllRegs)

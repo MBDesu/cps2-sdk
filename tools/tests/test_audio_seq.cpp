@@ -1,3 +1,4 @@
+#include "common/assets_header.h"
 #include "common/binary_io.h"
 #include "packer/audio_packer.h"
 #include "packer/seq_converter.h"
@@ -331,6 +332,103 @@ void testWavResamplingAndBgmChunks() {
   }
 }
 
+void testHighSampleIdsAndBounds() {
+  const fs::path tmpDir =
+      fs::temp_directory_path() / "cps2_test_high_sample_ids_dir";
+  fs::create_directories(tmpDir);
+
+  PackedAudioSet audioSet;
+  audioSet.qsoundBytes.resize(0x200u, 0u);
+
+  PackedSound bgm400;
+  bgm400.isBgm = true;
+  bgm400.symbol = "BGM_HIGH";
+  bgm400.id = 400u; // 0x190 -> BGM cmd 0x390
+  bgm400.bank = 0x8002u;
+  bgm400.startAddr = 0x8000u;
+  bgm400.endAddr = 0x7ee8u;
+  bgm400.loopLen = 0x0001u;
+  bgm400.pitch = 0x1000u;
+  bgm400.chunkCount = 2u;
+  bgm400.lastEndAddr = 0x9123u;
+  bgm400.lastTicks = 0x0145u;
+  bgm400.loopChunk = 1u;
+  bgm400.hasCustomLoop = true;
+  bgm400.loopStartAddr = 0x8456u;
+  bgm400.loopFirstTicks = 0x0210u;
+
+  PackedSound sfx511;
+  sfx511.isBgm = false;
+  sfx511.symbol = "SFX_MAX";
+  sfx511.id = 511u; // 0x1FF
+  sfx511.bank = 0x8001u;
+  sfx511.startAddr = 0x1200u;
+  sfx511.endAddr = 0x1a34u;
+  sfx511.loopLen = 0x0001u;
+  sfx511.pitch = 0x0800u;
+  sfx511.chunkCount = 1u;
+  sfx511.lastEndAddr = 0x1a34u;
+  sfx511.lastTicks = 0u;
+
+  audioSet.sounds.push_back(bgm400);
+  audioSet.sounds.push_back(sfx511);
+
+  writeZ80AndQSoundRoms(audioSet, {}, tmpDir, "highrom");
+  const auto rom01 = readFile(tmpDir / "highrom.01");
+
+  TEST_CHECK(rom01.size() == 0x20000u);
+  const size_t off400 = 0x2000u + 400u * 16u;
+  TEST_CHECK(rom01[off400 + 0u] == 0x80u);
+  TEST_CHECK(rom01[off400 + 1u] == 0x00u);
+  TEST_CHECK(rom01[off400 + 8u] == 0x80u);
+  TEST_CHECK(rom01[off400 + 9u] == 0x02u);
+  TEST_CHECK(rom01[off400 + 10u] == 2u);
+  TEST_CHECK(rom01[off400 + 15u] == 1u);
+
+  const size_t ext400 = 0x4000u + 400u * 4u;
+  TEST_CHECK(rom01[ext400 + 0u] == 0x84u);
+  TEST_CHECK(rom01[ext400 + 1u] == 0x56u);
+  TEST_CHECK(rom01[ext400 + 2u] == 0x02u);
+  TEST_CHECK(rom01[ext400 + 3u] == 0x10u);
+
+  const size_t off511 = 0x2000u + 511u * 16u;
+  TEST_CHECK(rom01[off511 + 0u] == 0x12u);
+  TEST_CHECK(rom01[off511 + 1u] == 0x00u);
+  TEST_CHECK(rom01[off511 + 2u] == 0x1au);
+  TEST_CHECK(rom01[off511 + 3u] == 0x34u);
+  TEST_CHECK(rom01[off511 + 6u] == 0x08u);
+  TEST_CHECK(rom01[off511 + 7u] == 0x00u);
+  TEST_CHECK(rom01[off511 + 8u] == 0x80u);
+  TEST_CHECK(rom01[off511 + 9u] == 0x01u);
+
+  const fs::path hdrPath = tmpDir / "assets.h";
+  writeAssetsHeader(hdrPath, {}, audioSet.headerEntries());
+  std::ifstream ifs(hdrPath);
+  const std::string hdrText((std::istreambuf_iterator<char>(ifs)),
+                            std::istreambuf_iterator<char>());
+  TEST_CHECK(hdrText.find("#define BGM_HIGH_ID 0x390u") != std::string::npos);
+  TEST_CHECK(hdrText.find("#define SFX_MAX_ID 0x1FFu") != std::string::npos);
+
+  const fs::path halfWav = tmpDir / "voice_12k.wav";
+  writeTestWav16Stereo(halfWav, 12019u, 440.0, 2.0);
+  const PackedAudioSet halfSet =
+      packQSoundAudio({WavSpec{false, "VO_HALF", halfWav, false, 0.0}}, {});
+  TEST_CHECK(halfSet.sounds.size() == 1u);
+  TEST_CHECK(halfSet.sounds[0].pitch == 0x0800u);
+  TEST_CHECK(halfSet.sounds[0].endAddr > 20000u);
+
+  std::vector<WavSpec> tooMany(512u);
+  bool threw = false;
+  try {
+    (void)packQSoundAudio(tooMany, {});
+  } catch (const std::runtime_error &) {
+    threw = true;
+  }
+  TEST_CHECK(threw);
+
+  fs::remove_all(tmpDir);
+}
+
 } // namespace
 
 void runAudioSeqTests() {
@@ -339,4 +437,5 @@ void runAudioSeqTests() {
   testJsonSeqAndRomWrite();
   testMultiBankOverflow();
   testWavResamplingAndBgmChunks();
+  testHighSampleIdsAndBounds();
 }

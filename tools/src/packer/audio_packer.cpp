@@ -17,6 +17,9 @@ constexpr size_t kStreamChunkSamples = 65000u;
 constexpr size_t kStreamLookahead = 256u;
 constexpr size_t kMaxQSoundBanks = 128u;
 constexpr size_t kMaxQSoundRomBytes = kMaxQSoundBanks * 0x10000u;
+constexpr size_t kMaxQSoundSamples = 511u;
+constexpr size_t kZ80SampleTableBase = 0x2000u;
+constexpr size_t kZ80ExtLoopTableBase = 0x4000u;
 
 inline uint16_t samplesToTicks250(size_t samples) {
   const size_t ticks = (samples * 13u + 625u) / 1250u;
@@ -43,7 +46,8 @@ std::vector<SeqHeaderEntry> PackedAudioSet::seqHeaderEntries() const {
   return out;
 }
 
-std::vector<uint8_t> decodeWavToQSoundPcm(const fs::path &wavPath, bool isBgm) {
+std::vector<uint8_t> decodeWavToQSoundPcm(const fs::path &wavPath, bool isBgm,
+                                          uint16_t *outPitch) {
   const auto data = readFile(wavPath);
   if (data.size() < 44 || std::memcmp(data.data(), "RIFF", 4) != 0 ||
       std::memcmp(data.data() + 8, "WAVE", 4) != 0) {
@@ -106,23 +110,29 @@ std::vector<uint8_t> decodeWavToQSoundPcm(const fs::path &wavPath, bool isBgm) {
     mono[i] = std::clamp(sum / static_cast<double>(numChannels), -1.0, 1.0);
   }
 
+  const bool halfRate = (!isBgm && sampleRate == 12019u);
+  const double targetRate = halfRate ? (kQSoundRate * 0.5) : kQSoundRate;
+  if (outPitch) {
+    *outPitch = halfRate ? 0x0800u : 0x1000u;
+  }
+
   constexpr size_t kMaxSfxFrames = 0x7fe0u;
   constexpr size_t kMaxBgmFrames = kMaxQSoundBanks * kStreamChunkSamples;
   const size_t maxFrames = isBgm ? kMaxBgmFrames : kMaxSfxFrames;
 
   size_t dstFrames = static_cast<size_t>(std::llround(
-      (static_cast<double>(srcFrames) * kQSoundRate) /
+      (static_cast<double>(srcFrames) * targetRate) /
       static_cast<double>(sampleRate)));
   dstFrames = std::max<size_t>(1, std::min<size_t>(dstFrames, maxFrames));
 
   std::vector<double> resampled(dstFrames);
-  if (sampleRate == 24038u) {
+  if (sampleRate == 24038u || halfRate) {
     for (size_t i = 0; i < dstFrames; ++i) {
       resampled[i] = mono[std::min(i, srcFrames - 1u)];
     }
   } else {
     constexpr double kPi = 3.14159265358979323846;
-    const double ratio = static_cast<double>(sampleRate) / kQSoundRate;
+    const double ratio = static_cast<double>(sampleRate) / targetRate;
     const double cutoff = std::min(1.0, 1.0 / ratio) * 0.92;
     constexpr int kHalfTaps = 16;
     const double halfWidth = static_cast<double>(kHalfTaps) / cutoff;
@@ -185,12 +195,25 @@ PackedAudioSet packQSoundAudio(const std::vector<WavSpec> &wavSpecs,
 
   auto &qsBytes = result.qsoundBytes;
 
+  // Each 64 KB QSound bank has two independent 32 KB signed-addressable halves:
+  //   bottom half: 0x0000..0x7FFE (signed 0..+32766)
+  //   top half:    0x8000..0xFFFE (signed -32768..-2)
+  // Packing non-streaming samples into both halves via first-fit doubles usable
+  // QSound sample ROM capacity from ~4 MB to ~8 MB with minimal fragmentation.
+  struct HalfBankSlot {
+    size_t bankBase = 0;
+    size_t halfOff = 0;
+    size_t used = 0;
+  };
+  std::vector<HalfBankSlot> halfBanks;
+
   for (size_t idx = 0; idx < wavSpecs.size(); ++idx) {
-    if (idx >= 127) {
-      throw std::runtime_error("Maximum 127 WAV samples supported");
+    if (idx >= kMaxQSoundSamples) {
+      throw std::runtime_error("Maximum 511 WAV samples supported");
     }
     const auto &ws = wavSpecs[idx];
-    const auto pcm = decodeWavToQSoundPcm(ws.wavPath, ws.isBgm);
+    uint16_t samplePitch = 0x1000u;
+    const auto pcm = decodeWavToQSoundPcm(ws.wavPath, ws.isBgm, &samplePitch);
 
     if (ws.isBgm && pcm.size() > kMaxSingleChunkBgm) {
       if ((qsBytes.size() & 0xffffu) != 0) {
@@ -250,7 +273,7 @@ PackedAudioSet packQSoundAudio(const std::vector<WavSpec> &wavSpecs,
       PackedSound ps;
       ps.isBgm = true;
       ps.symbol = ws.symbol;
-      ps.id = static_cast<uint8_t>(idx + 1);
+      ps.id = static_cast<uint16_t>(idx + 1);
       ps.bank = firstBank;
       ps.startAddr = 0x8000u;
       ps.endAddr =
@@ -279,26 +302,49 @@ PackedAudioSet packQSoundAudio(const std::vector<WavSpec> &wavSpecs,
       }
       result.sounds.push_back(ps);
     } else {
-      while ((qsBytes.size() & 0xffu) != 0) {
-        qsBytes.push_back(0x00);
+      constexpr size_t kHalfBankCap = 0x7fffu;
+      const size_t totalLen = pcm.size() + 16u;
+      if (totalLen > kHalfBankCap) {
+        throw std::runtime_error("Single-chunk sample exceeds 32 KB half-bank: " +
+                                 ws.symbol);
       }
 
-      const size_t totalLen = pcm.size() + 16;
-      if ((qsBytes.size() & 0xffffu) + totalLen > 0x8000u) {
-        const size_t nextBankOffset = (qsBytes.size() + 0x10000u) & ~0xffffu;
-        qsBytes.resize(nextBankOffset, 0x00);
+      HalfBankSlot *chosen = nullptr;
+      size_t alignedUsed = 0;
+      for (auto &slot : halfBanks) {
+        const size_t cand = (slot.used + 0xffu) & ~0xffu;
+        if (cand + totalLen <= kHalfBankCap) {
+          chosen = &slot;
+          alignedUsed = cand;
+          break;
+        }
       }
-      if (qsBytes.size() + totalLen > kMaxQSoundRomBytes) {
-        throw std::runtime_error("QSound sample ROM (8 MB) exceeded");
+      if (!chosen) {
+        const size_t bankBase = (qsBytes.size() + 0xffffu) & ~0xffffu;
+        if (bankBase + 0x10000u > kMaxQSoundRomBytes) {
+          throw std::runtime_error("QSound sample ROM (8 MB) exceeded");
+        }
+        halfBanks.push_back({bankBase, 0x0000u, 0u});
+        halfBanks.push_back({bankBase, 0x8000u, 0u});
+        chosen = &halfBanks[halfBanks.size() - 2u];
+        alignedUsed = 0u;
       }
+
+      const size_t writeStart = chosen->bankBase + chosen->halfOff + alignedUsed;
+      const size_t writeEnd = writeStart + totalLen;
+      if (qsBytes.size() < writeEnd) {
+        qsBytes.resize(writeEnd, 0x00);
+      }
+      chosen->used = alignedUsed + totalLen;
 
       PackedSound ps;
       ps.isBgm = ws.isBgm;
       ps.symbol = ws.symbol;
-      ps.id = static_cast<uint8_t>(idx + 1);
-      ps.bank = static_cast<uint16_t>(0x8000u | (qsBytes.size() >> 16));
-      ps.startAddr = static_cast<uint16_t>(qsBytes.size() & 0x7fffu);
-      qsBytes.insert(qsBytes.end(), pcm.begin(), pcm.end());
+      ps.id = static_cast<uint16_t>(idx + 1);
+      ps.bank = static_cast<uint16_t>(0x8000u | (chosen->bankBase >> 16));
+      ps.startAddr = static_cast<uint16_t>(chosen->halfOff + alignedUsed);
+      std::copy(pcm.begin(), pcm.end(),
+                qsBytes.begin() + static_cast<ptrdiff_t>(writeStart));
       ps.loopLen = 0x0001u;
       if (ws.isBgm) {
         const size_t maxSample = pcm.empty() ? 0u : (pcm.size() - 1u);
@@ -311,7 +357,8 @@ PackedAudioSet packQSoundAudio(const std::vector<WavSpec> &wavSpecs,
         const size_t loopSpan = std::max<size_t>(1u, pcm.size() - loopOffset);
         ps.endAddr = static_cast<uint16_t>(ps.startAddr + pcm.size());
         for (size_t pad = 0; pad < 16u; ++pad) {
-          qsBytes.push_back(pcm[loopOffset + (pad % loopSpan)]);
+          qsBytes[writeStart + pcm.size() + pad] =
+              pcm[loopOffset + (pad % loopSpan)];
         }
         const uint16_t loopAddr =
             static_cast<uint16_t>(ps.startAddr + loopOffset);
@@ -319,10 +366,11 @@ PackedAudioSet packQSoundAudio(const std::vector<WavSpec> &wavSpecs,
                          ? static_cast<uint16_t>(ps.endAddr - loopAddr)
                          : 0x0001u;
       } else {
-        qsBytes.insert(qsBytes.end(), 16, 0x00);
-        ps.endAddr = static_cast<uint16_t>((qsBytes.size() - 1) & 0x7fffu);
+        std::fill_n(qsBytes.begin() + static_cast<ptrdiff_t>(writeStart + pcm.size()),
+                    16u, static_cast<uint8_t>(0x00));
+        ps.endAddr = static_cast<uint16_t>(ps.startAddr + totalLen - 1u);
       }
-      ps.pitch = 0x1000u;
+      ps.pitch = samplePitch;
       ps.chunkCount = 1u;
       ps.lastEndAddr = ps.endAddr;
       ps.lastTicks = 0u;
@@ -366,7 +414,10 @@ void writeZ80AndQSoundRoms(const PackedAudioSet &audio,
     z80Bytes.resize(totalZ80, 0x00);
 
     for (const auto &ps : audio.sounds) {
-      const size_t off = 0x0400u + static_cast<size_t>(ps.id) * 16u;
+      if (ps.id == 0u || static_cast<size_t>(ps.id) > kMaxQSoundSamples) {
+        throw std::runtime_error("QSound sample ID out of range (1..511)");
+      }
+      const size_t off = kZ80SampleTableBase + static_cast<size_t>(ps.id) * 16u;
       z80Bytes[off + 0] = static_cast<uint8_t>((ps.startAddr >> 8) & 0xffu);
       z80Bytes[off + 1] = static_cast<uint8_t>(ps.startAddr & 0xffu);
       z80Bytes[off + 2] = static_cast<uint8_t>((ps.endAddr >> 8) & 0xffu);
@@ -385,7 +436,8 @@ void writeZ80AndQSoundRoms(const PackedAudioSet &audio,
       z80Bytes[off + 15] = ps.loopChunk;
 
       if (customZ80Path.empty() || ps.hasCustomLoop) {
-        const size_t extOff = 0x0800u + static_cast<size_t>(ps.id) * 4u;
+        const size_t extOff =
+            kZ80ExtLoopTableBase + static_cast<size_t>(ps.id) * 4u;
         z80Bytes[extOff + 0] =
             static_cast<uint8_t>((ps.loopStartAddr >> 8) & 0xffu);
         z80Bytes[extOff + 1] = static_cast<uint8_t>(ps.loopStartAddr & 0xffu);

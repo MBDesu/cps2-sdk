@@ -11,6 +11,10 @@
 
 PatchStats applyElfPatchToBaseSet(LoadedBaseSet &base, const CodeCave &cave,
                                   const LoadedPatchElf &patchElf) {
+  if (!isProgRangeBacked(base, cave.start, cave.end)) {
+    throw std::runtime_error(
+        "Code cave extends into unbacked Program ROM space");
+  }
   const uint32_t encByteStart = base.keyFile.lowerLimit * 2u;
   const uint32_t encByteEnd = base.keyFile.upperLimit * 2u;
 
@@ -79,9 +83,10 @@ PatchStats applyElfPatchToBaseSet(LoadedBaseSet &base, const CodeCave &cave,
   patchedSites.reserve(patchElf.hooks.size());
 
   for (const auto &hook : patchElf.hooks) {
-    if ((hook.targetAddr & 1u) != 0 || hook.targetAddr < encByteStart ||
-        hook.targetAddr + 6 > encByteEnd) {
-      throw std::runtime_error("Hook address out of encrypted opcode bounds");
+    if ((hook.targetAddr & 1u) != 0 ||
+        hook.targetAddr + 6 > base.decryptedProg.size() ||
+        !isProgRangeBacked(base, hook.targetAddr, hook.targetAddr + 6)) {
+      throw std::runtime_error("Hook address out of Program ROM bounds");
     }
 
     const bool afterOrig = (hook.flags & kFlagAfterOrig) != 0;
@@ -183,6 +188,12 @@ PatchStats applyElfPatchToBaseSet(LoadedBaseSet &base, const CodeCave &cave,
       appendBE16(tramp, 0x48e7); // MOVEM.L D0-D7/A0-A6, -(SP)
       appendBE16(tramp, saveAll ? 0xfffe : 0xc0c0);
       if (patchElf.needsInitOnce && !skipInit && patchElf.initOnceAddr != 0) {
+        if (patchElf.initSentinelAddr != 0) {
+          appendBE16(tramp, 0x0cb9); // CMPI.L #0x43505332, (initSentinelAddr).L
+          appendBE32(tramp, 0x43505332u);
+          appendBE32(tramp, patchElf.initSentinelAddr);
+          appendBE16(tramp, 0x6706); // BEQ.S +6 (skip 6-byte JSR)
+        }
         appendBE16(tramp, 0x4eb9); // JSR _cps2_patch_init_once
         appendBE32(tramp, patchElf.initOnceAddr);
       }
@@ -195,7 +206,7 @@ PatchStats applyElfPatchToBaseSet(LoadedBaseSet &base, const CodeCave &cave,
         appendBE16(tramp, 0x588f); // ADDQ.L #4, SP
       }
       if (passRegs && privateStack) {
-        // Copy modified [sr:2][pc:4] to caller stack before restoring regs & SP:
+        // Copy modified [sr:2][pc:4] to caller stack before restoring regs and SP:
         appendBE16(tramp, 0x206f); // MOVEA.L 66(SP), A0
         appendBE16(tramp, 0x0042);
         appendBE16(tramp, 0x212f); // MOVE.L 62(SP), -(A0)

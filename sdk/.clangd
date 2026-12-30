@@ -1,5 +1,9 @@
 CompileFlags:
-  Remove: [-m68000]
+  Remove:
+    - -m68000
+    - -mlra
+    - -fconserve-stack
+    - -Wframe-larger-than=*
   Add:
     - --target=m68k-unknown-elf
     - -ffreestanding

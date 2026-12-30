@@ -128,6 +128,9 @@ LoadedPatchElf loadPatchElf(const fs::path &elfPath) {
         } else if (std::strcmp(symName, "_cps2_patch_init_once") == 0 &&
                    st_value != 0) {
           out.initOnceAddr = st_value;
+        } else if (std::strcmp(symName, "_cps2_patch_init_sentinel") == 0 &&
+                   st_value != 0) {
+          out.initSentinelAddr = st_value;
         } else if (std::strcmp(symName, "_cps2_ram_end") == 0 &&
                    st_value != 0) {
           ramEnd = st_value;
