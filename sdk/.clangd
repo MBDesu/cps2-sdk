@@ -1,6 +1,7 @@
 CompileFlags:
   Remove:
     - -m68000
+    - -mstrict-align
     - -mlra
     - -fconserve-stack
     - -Wframe-larger-than=*

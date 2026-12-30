@@ -48,7 +48,7 @@ enum class Dir : uint8_t {
   Left = 3,
 };
 
-struct Point {
+struct alignas(2) Point {
   int8_t x;
   int8_t y;
 };

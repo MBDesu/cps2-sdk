@@ -713,8 +713,8 @@ PerfAuditReport auditElfPerformance(const LoadedPatchElf &elf,
     std::snprintf(
         buf, sizeof(buf),
         "Guaranteed 68000 Address Error in '%s' at $%06X: opcode $%04X "
-        "accesses odd word/long address $%08X (likely GCC m68k combine bug on "
-        "u8->u16 bitmask).",
+        "accesses odd word/long address $%08X (GCC m68k codegen bug: align "
+        "2/4B structs with alignas(2) or avoid u8->u16 bitmask folding).",
         odd.funcName.c_str(), odd.pc, odd.opcode, odd.targetAddr);
     report.errors.emplace_back(buf);
   }

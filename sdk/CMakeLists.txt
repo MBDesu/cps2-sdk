@@ -118,7 +118,7 @@ target_include_directories(cps2_sdk_core INTERFACE
 )
 target_compile_features(cps2_sdk_core INTERFACE cxx_std_20)
 target_compile_options(cps2_sdk_core INTERFACE
-    -m68000 -O2 -mlra -Wall -Wextra
+    -m68000 -mstrict-align -O2 -mlra -Wall -Wextra
     -Wdouble-promotion -Wfloat-conversion -Wframe-larger-than=384
     -Werror=vla -Wnull-dereference -Wundef
     -ffreestanding -fno-exceptions -fno-jump-tables -nostdlib
@@ -136,7 +136,7 @@ target_link_libraries(cps2_sdk_runtime PUBLIC cps2_sdk_core)
 add_library(cps2_sdk INTERFACE)
 target_link_libraries(cps2_sdk INTERFACE cps2_sdk_core cps2_sdk_runtime)
 target_link_options(cps2_sdk INTERFACE
-    -m68000 -T "${CMAKE_CURRENT_LIST_DIR}/ld/cps2.ld" -nostdlib
+    -m68000 -mstrict-align -T "${CMAKE_CURRENT_LIST_DIR}/ld/cps2.ld" -nostdlib
     -Wl,--build-id=none -Wl,--gc-sections -Wl,--no-warn-rwx-segments
 )
 
@@ -378,6 +378,7 @@ function(cps2_add_patch TARGET)
     target_include_directories(${TARGET} PRIVATE ${_extra_inc_dirs} ${PATCH_INCLUDE_DIRS})
     target_link_options(${TARGET} PRIVATE
         -m68000
+        -mstrict-align
         -O2
         -mlra
         -flto
@@ -483,6 +484,7 @@ function(cps2_add_patch TARGET)
             "CompileFlags:\n"
             "  Remove:\n"
             "    - -m68000\n"
+            "    - -mstrict-align\n"
             "    - -mlra\n"
             "    - -fconserve-stack\n"
             "    - -ffixed-a5\n"
@@ -919,6 +921,7 @@ if(CPS2_WRITE_IDE_FILES)
         "CompileFlags:\n"
         "  Remove:\n"
         "    - -m68000\n"
+        "    - -mstrict-align\n"
         "    - -mlra\n"
         "    - -fconserve-stack\n"
         "    - -Wframe-larger-than=*\n"
